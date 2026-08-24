@@ -1,0 +1,105 @@
+# Production deployment
+
+This directory holds the production deployment configuration for Venera:
+`docker-compose.prod.yml`. This file is only used for the production VPS
+deployment -- it's copied there automatically by the `deploy` GitHub
+Actions workflow
+([`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml)) on
+every push to `main`.
+
+It is **not** used for local development. For local development, keep
+using the root [`docker-compose.yml`](../docker-compose.yml) as described
+in the main [README](../README.md):
+
+```shell
+docker compose up --build
+```
+
+TLS termination is **not** handled by the Docker Compose stack. It's
+handled by nginx + certbot running directly on the VPS host (outside
+Docker); see [`nginx-venera.conf`](nginx-venera.conf) for a reference host
+nginx config, and the checklist below for the one-time setup.
+
+## Running manually
+
+For reference (e.g. to debug or redeploy the production stack directly
+from the VPS), you can run the same commands the deploy workflow runs:
+
+```shell
+IMAGE_TAG=latest docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+```
+
+## One-time VPS setup checklist
+
+Before the `deploy` workflow can be used, the target VPS needs to be
+prepared once:
+
+1. **Install Docker.** Install Docker Engine and the Compose plugin
+   (`docker compose version` should work).
+2. **Create a deploy user.** Create a dedicated non-root user for
+   deployments and add it to the `docker` group
+   (`sudo usermod -aG docker <user>`) so it can run `docker`/
+   `docker compose` without `sudo`.
+3. **Create the deploy directory.** Create `/opt/venera` and make sure the
+   deploy user owns it:
+   ```shell
+   sudo mkdir -p /opt/venera
+   sudo chown <user>:<user> /opt/venera
+   ```
+   This is where `docker-compose.prod.yml` is copied by CI.
+4. **Point DNS at the VPS.** Create `A` (and `AAAA`, if using IPv6) records
+   for `venera.sh` and `www.venera.sh` pointing at the VPS's public IP.
+   These must resolve correctly before certbot can issue/renew a
+   certificate for the domain.
+5. **Set up nginx + certbot on the host** (outside Docker), if not already
+   done:
+   - Install `nginx` and `certbot` (plus `python3-certbot-nginx` if you
+     want certbot to manage the nginx config directly).
+   - Obtain/confirm certificates for `venera.sh` and `www.venera.sh`
+     (e.g. `sudo certbot --nginx -d venera.sh -d www.venera.sh`, or via
+     the webroot method if you prefer to manage the nginx config
+     yourself).
+   - Install [`nginx-venera.conf`](nginx-venera.conf) as
+     `/etc/nginx/sites-available/venera.sh`, symlink it into
+     `/etc/nginx/sites-enabled/`, and reload nginx
+     (`sudo nginx -t && sudo systemctl reload nginx`). Adjust the
+     `ssl_certificate`/`ssl_certificate_key` paths if your certbot setup
+     differs from the defaults.
+   - Confirm certbot's renewal timer/cron job is active
+     (`sudo systemctl list-timers | grep certbot` on most distros) and
+     that it reloads nginx after renewing (certbot's nginx plugin does
+     this automatically; if you use a different method, add a
+     `--deploy-hook "systemctl reload nginx"` to your renewal config).
+6. **Lock down the firewall.** Using `ufw` (or equivalent), allow only:
+   - SSH (22 by default -- ideally key-only auth; consider moving it to a
+     non-default port and/or installing `fail2ban`)
+   - HTTP (80) and HTTPS (443), for nginx/certbot
+
+   Deny all other inbound traffic. In particular, the `frontend` container
+   is published only on `127.0.0.1:3000` (loopback), and `backend` is not
+   published at all -- neither should ever need a firewall rule, and
+   neither is reachable from outside the host. nginx is the only intended
+   ingress point (see the network/port layout in `docker-compose.prod.yml`).
+
+7. **Generate a dedicated deploy SSH keypair.** Generate an SSH keypair
+   specifically for GitHub Actions deploys (do not reuse a personal key):
+   ```shell
+   ssh-keygen -t ed25519 -f venera_deploy_key -C "github-actions-deploy"
+   ```
+   Append the public key to the deploy user's `~/.ssh/authorized_keys` on
+   the VPS. Store the private key as the `DEPLOY_SSH_KEY` GitHub Actions
+   secret, along with `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_PORT`.
+8. **GHCR access, if packages are private.** GHCR packages default to
+   private for a private repository (and can also be set private
+   explicitly). If so, the VPS needs to authenticate before it can pull
+   images:
+   - Create a fine-grained GitHub Personal Access Token scoped to only
+     `read:packages`.
+   - Store it as a GitHub Actions secret (`GHCR_DEPLOY_TOKEN`) -- do
+     **not** store it anywhere on the VPS disk.
+   - The deploy workflow logs in with this token on the remote host at
+     deploy time (`docker login ghcr.io`), so no persistent credentials
+     are left behind between deploys. If the packages are later made
+     public in GitHub's package settings, this login step (and secret)
+     can be removed from the workflow.

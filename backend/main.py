@@ -1,5 +1,6 @@
 """Venera FastAPI application entry point."""
 
+import os
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -14,6 +15,23 @@ from .search import router as search_router
 from .viewrec import router as viewrec_router
 from .weather import router as weather_router
 
+_DEFAULT_ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:5173"
+
+
+def _parse_allowed_origins(value: str) -> list[str]:
+    """Parse a comma-separated list of origins into a clean list of strings.
+
+    Args:
+        value: A comma-separated string of origins, e.g.
+            ``"http://localhost:3000,http://localhost:5173"``.
+
+    Returns:
+        A list of trimmed, non-empty origin strings. Whitespace around each
+        entry is stripped and empty entries are dropped.
+    """
+    return [origin.strip() for origin in value.split(",") if origin.strip()]
+
+
 Base.metadata.create_all(bind=engine)
 
 _seed_session = SessionLocal()
@@ -23,8 +41,14 @@ finally:
     _seed_session.close()
 
 app = FastAPI(title="Venera API")
+allowed_origins = _parse_allowed_origins(
+    os.getenv("ALLOWED_ORIGINS", _DEFAULT_ALLOWED_ORIGINS)
+)
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(search_router)

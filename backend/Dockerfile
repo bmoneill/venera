@@ -17,6 +17,16 @@ COPY __init__.py astronomy.py calendar.py calendar_events.py countries.py \
 COPY data ./backend/data
 COPY scripts ./backend/scripts
 
+# Run as a non-root user; the SQLite DB and Skyfield ephemeris files are
+# written under /app/data at runtime, so it needs to be writable by appuser.
+RUN groupadd -r appuser && useradd -r -g appuser -d /app appuser \
+    && chown -R appuser:appuser /app
+
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" || exit 1
+
+USER appuser
 
 CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]

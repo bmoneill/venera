@@ -1,0 +1,49 @@
+# Production Compose file for Venera.
+#
+# Unlike the root docker-compose.yml (used for local development), this
+# file never builds images -- it only pulls prebuilt images from GHCR.
+# It is copied to the VPS by the `deploy` GitHub Actions workflow and run
+# there; see deploy/README.md for the full VPS setup checklist.
+#
+# TLS is NOT handled here. This assumes an nginx + certbot setup already
+# running directly on the VPS host (outside Docker), terminating HTTPS on
+# 80/443 and reverse-proxying to the `frontend` container over loopback.
+# See deploy/nginx-venera.conf for a reference host nginx config.
+#
+# Security rationale:
+#   - `backend` is only reachable from `frontend` over the internal Docker
+#     network (`expose` only, no published host port) -- it is never
+#     reachable from outside the container network.
+#   - `frontend` is only published on 127.0.0.1:3000, i.e. loopback-only,
+#     so it's reachable from the host nginx process but not directly from
+#     the public internet. Host nginx is the sole internet-facing,
+#     TLS-terminating entry point.
+services:
+  backend:
+    image: ghcr.io/bmoneill/venera/backend:${IMAGE_TAG:-latest}
+    environment:
+      # Restrict CORS to the production domain(s) only.
+      - ALLOWED_ORIGINS=https://venera.sh,https://www.venera.sh
+    volumes:
+      - ephemeris_data:/app/data
+    networks:
+      - internal
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/bmoneill/venera/frontend:${IMAGE_TAG:-latest}
+    depends_on:
+      - backend
+    networks:
+      - internal
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+
+networks:
+  internal:
+
+volumes:
+  ephemeris_data:
