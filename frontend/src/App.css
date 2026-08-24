@@ -266,6 +266,7 @@ body {
 /* ── Nav ─────────────────────────────────────────────────── */
 .app-nav {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
     gap: 0.5rem;
     margin-top: 1rem;
@@ -279,9 +280,12 @@ body {
     font-size: 0.78rem;
     font-weight: 600;
     letter-spacing: 0.06em;
-    padding: 0.35rem 0.9rem;
+    padding: 0.45rem 0.9rem;
     text-decoration: none;
     text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.25rem;
     transition:
         background 0.15s ease,
         color 0.15s ease,
@@ -326,6 +330,25 @@ body {
 }
 
 /* ── Responsive ───────────────────────────────────────────── */
+@media (max-width: 600px) {
+    .app {
+        padding: 1.5rem 0.75rem;
+    }
+
+    .app-header {
+        margin-bottom: 1.75rem;
+    }
+
+    .app-nav {
+        gap: 0.4rem;
+    }
+
+    .nav-link {
+        font-size: 0.72rem;
+        padding: 0.4rem 0.75rem;
+    }
+}
+
 @media (max-width: 480px) {
     .app-title {
         font-size: 1.8rem;
@@ -333,6 +356,11 @@ body {
 
     .moon-card-header {
         padding: 1.2rem;
+        gap: 1rem;
+    }
+
+    .moon-icon {
+        font-size: 2.4rem;
     }
 
     .data-grid {
@@ -341,5 +369,16 @@ body {
 
     .data-cell {
         padding: 0.9rem 1.2rem;
+    }
+}
+
+@media (max-width: 360px) {
+    .app-nav {
+        gap: 0.35rem;
+    }
+
+    .nav-link {
+        font-size: 0.68rem;
+        padding: 0.4rem 0.6rem;
     }
 }

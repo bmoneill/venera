@@ -200,3 +200,36 @@
 .result-card.not-visible .visibility-message {
     color: var(--error-text);
 }
+
+/* ── Responsive ───────────────────────────────────────────── */
+@media (max-width: 600px) {
+    .search-form {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .object-field,
+    .municipality-field {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .search-btn {
+        width: 100%;
+    }
+
+    .suggestion-item {
+        padding: 0.75rem 1rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .result-header {
+        padding: 1.2rem;
+        gap: 1rem;
+    }
+
+    .result-icon {
+        font-size: 2rem;
+    }
+}
