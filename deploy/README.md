@@ -30,6 +30,46 @@ IMAGE_TAG=latest docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
+## Importing the GeoNames gazetteer
+
+By default the deployed backend only has the small bundled
+`backend/data/municipalities.csv` seed (a handful of sample locations),
+seeded automatically at startup. For production-scale municipality
+search/autocomplete, the full GeoNames gazetteer needs to be imported
+into the running deployment's database once (and again whenever you
+want to refresh it), via `backend/scripts/import_geonames.py`. This is
+_not_ run automatically -- `allCountries.txt` is 1.5+ GB, far too large
+to bundle into the image or import on every startup.
+
+The application database (a SQLite file at `/app/data/venera.db`) lives
+in the `ephemeris_data` named volume, which already persists across
+redeploys, so this only needs to be done once (or after a `--replace`
+refresh) per environment:
+
+1. On the VPS, download and unzip the GeoNames dump:
+   ```shell
+   curl -O https://download.geonames.org/export/dump/allCountries.zip
+   curl -O https://download.geonames.org/export/dump/admin1CodesASCII.txt
+   unzip allCountries.zip
+   ```
+2. Run the import inside a throwaway container using the same backend
+   image and volume as the deployed stack, mounting the downloaded
+   files read-only:
+   ```shell
+   cd /opt/venera
+   docker compose -f docker-compose.prod.yml run --rm \
+     -v "$PWD":/import:ro \
+     backend \
+     python -m backend.scripts.import_geonames \
+       --all-countries /import/allCountries.txt \
+       --admin1-codes /import/admin1CodesASCII.txt \
+       --replace
+   ```
+   Omit `--replace` if the table is already populated and you only want
+   to import when empty; the script no-ops in that case.
+3. Delete the downloaded dump files once the import finishes -- they're
+   only needed for the one-off import, not by the running application.
+
 ## One-time VPS setup checklist
 
 Before the `deploy` workflow can be used, the target VPS needs to be
