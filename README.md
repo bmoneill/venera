@@ -52,9 +52,22 @@ Venera utilizes the following external data sources:
   admin1CodesASCII.txt should be downloaded, unzipped, and imported into the
   database using the provided `import_geonames.py` script.
 
+### Local development
+
 ```shell
 docker compose up --build
 ```
+
+### Production deployment
+
+On every push to `main`, [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
+builds and pushes the backend and frontend images to GHCR
+(`ghcr.io/bmoneill/venera/backend` and `ghcr.io/bmoneill/venera/frontend`),
+then deploys them over SSH to a VPS. TLS for `venera.sh` is terminated by
+an nginx + certbot setup running directly on the VPS host, which reverse
+proxies to the deployed containers. See [`deploy/README.md`](deploy/README.md)
+for the full production Compose configuration, the reference nginx config,
+and a one-time VPS setup checklist.
 
 ## Bugs
 
