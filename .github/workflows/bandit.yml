@@ -19,7 +19,8 @@ jobs:
       contents: read
     steps:
       - name: Perform Bandit Analysis
-        uses: PyCQA/bandit-action@v1
+        uses: PyCQA/bandit-action@5ee15704ce0ce9437334d09e994ae539c1fa8029 # main, 2026-12-01
         with:
+          python-version: "3.14"
           targets: backend
           exclude: backend/tests
