@@ -9,7 +9,9 @@ import os
 import tempfile
 
 # ── Must be set before any backend module is imported ───────────────────────
-_TEST_DB = tempfile.mktemp(suffix=".db")
+# mkdtemp creates a directory only this user can access, so no one else can
+# create the database file first.
+_TEST_DB = os.path.join(tempfile.mkdtemp(), "venera-test.db")
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TEST_DB}")
 # Point the Skyfield loader at a throwaway directory so it never tries to
 # download the ephemeris during tests.  astronomy.py's try/except will catch

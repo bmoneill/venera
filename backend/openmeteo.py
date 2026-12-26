@@ -210,7 +210,9 @@ def _request(params: dict[str, Any]) -> dict[str, Any]:
 
     Raises:
         WeatherServiceError: If the request fails, times out, or the
-            response is not valid JSON.
+            response is not valid JSON. The message is shown to clients,
+            so it leaves out the underlying error, which quotes the full
+            request URL including the observer's coordinates.
     """
     try:
         response = httpx.get(
@@ -220,7 +222,11 @@ def _request(params: dict[str, Any]) -> dict[str, Any]:
         return cast_to_dict(response.json())
     except httpx.HTTPError as exc:
         raise WeatherServiceError(
-            f"Failed to reach the Open-Meteo weather service: {exc}"
+            "Failed to reach the Open-Meteo weather service."
+        ) from exc
+    except ValueError as exc:
+        raise WeatherServiceError(
+            "Unexpected response from the weather service."
         ) from exc
 
 

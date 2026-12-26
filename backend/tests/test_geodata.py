@@ -1,6 +1,7 @@
 """Tests for the static municipality gazetteer (``backend.geodata``)."""
 
 import textwrap
+import time
 
 import pytest
 from sqlalchemy import create_engine
@@ -350,6 +351,8 @@ class TestTryParseLatLon:
             ("48.8566, 2.3522", (48.8566, 2.3522)),
             ("48.8566,2.3522", (48.8566, 2.3522)),
             ("-33.8688 151.2093", (-33.8688, 151.2093)),
+            ("48.8566  ,  2.3522", (48.8566, 2.3522)),
+            ("  48.8566   2.3522  ", (48.8566, 2.3522)),
             ("0, 0", (0.0, 0.0)),
             ("90, 180", (90.0, 180.0)),
             ("-90, -180", (-90.0, -180.0)),
@@ -362,6 +365,16 @@ class TestTryParseLatLon:
     @pytest.mark.parametrize("text", ["Paris", "Paris, France", "", "abc, def"])
     def test_returns_none_for_non_coordinate_text(self, text):
         assert geodata.try_parse_lat_lon(text) is None
+
+    @pytest.mark.parametrize("text", ["48.85", "48.85,,2.35", "48.85-2.35"])
+    def test_returns_none_without_a_single_separator(self, text):
+        assert geodata.try_parse_lat_lon(text) is None
+
+    def test_long_whitespace_run_is_matched_in_linear_time(self):
+        """Quadratic matching would take over 20 seconds on this input."""
+        started_at = time.perf_counter()
+        assert geodata.try_parse_lat_lon("9" + " " * 50_000 + "x") is None
+        assert time.perf_counter() - started_at < 2.0
 
     def test_out_of_range_latitude_raises(self):
         with pytest.raises(geodata.InvalidCoordinatesError):
@@ -415,6 +428,37 @@ class TestResolveCoordinates:
 # ---------------------------------------------------------------------------
 # AmbiguousMunicipalityError
 # ---------------------------------------------------------------------------
+
+
+class TestCoordinatesLength:
+    """Tests for the length limit in :func:`geodata.resolve_coordinates`."""
+
+    def test_longest_accepted_text_is_looked_up(self):
+        text = "x" * geodata.MAX_COORDINATES_LENGTH
+        with pytest.raises(geodata.MunicipalityNotFoundError):
+            geodata.resolve_coordinates(text, geodata.MunicipalityGazetteer([]))
+
+    def test_longer_text_is_rejected_without_echoing_it(self):
+        text = "x" * (geodata.MAX_COORDINATES_LENGTH + 1)
+        with pytest.raises(geodata.InvalidCoordinatesError) as excinfo:
+            geodata.resolve_coordinates(text, geodata.MunicipalityGazetteer([]))
+        assert "xx" not in str(excinfo.value)
+
+
+class TestPrefixUpperBound:
+    """Tests for :func:`geodata._prefix_upper_bound`."""
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("lon", "loo"),
+            ("a\ud7ff", "a\ue000"),
+            ("a\U0010ffff", None),
+            ("", None),
+        ],
+    )
+    def test_returns_next_encodable_string(self, text, expected):
+        assert geodata._prefix_upper_bound(text) == expected
 
 
 class TestAmbiguousMunicipalityError:
