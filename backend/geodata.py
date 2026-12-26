@@ -31,9 +31,16 @@ _CSV_FIELDS: tuple[str, ...] = ("name", "territory", "country", "latitude", "lon
 
 # Matches "<lat>, <lon>" or "<lat> <lon>", e.g. "48.8566, 2.3522" or
 # "-33.8688 151.2093". Accepts an optional leading sign and decimals.
+# The separator's two alternatives never compete for the same whitespace, so
+# matching stays linear on hostile input such as "9" plus thousands of spaces.
 _LAT_LON_RE = re.compile(
-    r"^\s*(?P<lat>[+-]?\d+(?:\.\d+)?)\s*[, ]\s*(?P<lon>[+-]?\d+(?:\.\d+)?)\s*$"
+    r"^\s*(?P<lat>[+-]?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)"
+    r"(?P<lon>[+-]?\d+(?:\.\d+)?)\s*$"
 )
+
+#: Longest accepted location string. The longest label in the GeoNames
+#: gazetteer (name, territory, and country) is under 280 characters.
+MAX_COORDINATES_LENGTH: int = 300
 
 _KM_PER_LIGHT_YEAR: float = 9_460_730_472_580.8
 
@@ -82,10 +89,14 @@ def _prefix_upper_bound(text: str) -> Optional[str]:
     """
     if not text:
         return None
-    last_codepoint = ord(text[-1])
-    if last_codepoint >= 0x10FFFF:
+    next_codepoint = ord(text[-1]) + 1
+    if next_codepoint > 0x10FFFF:
         return None
-    return text[:-1] + chr(last_codepoint + 1)
+    if 0xD800 <= next_codepoint <= 0xDFFF:
+        # Surrogates cannot be encoded as UTF-8, so the database driver
+        # rejects them. Skip to the next real character.
+        next_codepoint = 0xE000
+    return text[:-1] + chr(next_codepoint)
 
 
 # ---------------------------------------------------------------------------
@@ -622,13 +633,18 @@ def resolve_coordinates(
         human-readable label describing the resolved location.
 
     Raises:
-        InvalidCoordinatesError: If ``coordinates`` is empty, or looks
-            like a lat/lon pair but is out of range.
+        InvalidCoordinatesError: If ``coordinates`` is empty, is longer
+            than :data:`MAX_COORDINATES_LENGTH`, or looks like a lat/lon
+            pair but is out of range.
         MunicipalityNotFoundError: If no municipality matches the query.
         AmbiguousMunicipalityError: If more than one municipality matches
             an under-specified query (e.g. name only, when multiple
             municipalities share that name).
     """
+    if len(coordinates) > MAX_COORDINATES_LENGTH:
+        raise InvalidCoordinatesError(
+            f"Coordinates must be at most {MAX_COORDINATES_LENGTH} characters long."
+        )
     text = coordinates.strip()
     if not text:
         raise InvalidCoordinatesError("Coordinates must not be empty.")

@@ -25,6 +25,11 @@ class TestSuggestMunicipalities:
         assert response.status_code == 200
         assert response.json() == []
 
+    def test_last_character_before_surrogates_returns_200(self, client):
+        response = client.get("/api/municipalities", params={"query": "\ud7ff"})
+        assert response.status_code == 200
+        assert response.json() == []
+
     def test_limit_is_respected(self, client):
         response = client.get("/api/municipalities", params={"query": "a", "limit": 3})
         assert response.status_code == 200

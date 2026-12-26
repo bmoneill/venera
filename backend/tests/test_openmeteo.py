@@ -102,6 +102,25 @@ class TestFetchCurrentWeather:
         with pytest.raises(openmeteo.WeatherServiceError):
             openmeteo.fetch_current_weather(48.8566, 2.3522)
 
+    def test_error_message_omits_request_url(self, monkeypatch):
+        """The message reaches clients, and the URL holds the coordinates."""
+        request = openmeteo.httpx.Request(
+            "GET", openmeteo.FORECAST_URL, params={"latitude": 48.8566}
+        )
+        response = openmeteo.httpx.Response(429, request=request)
+        monkeypatch.setattr(openmeteo.httpx, "get", MagicMock(return_value=response))
+        with pytest.raises(openmeteo.WeatherServiceError) as excinfo:
+            openmeteo.fetch_current_weather(48.8566, 2.3522)
+        assert "48.8566" not in str(excinfo.value)
+        assert "http" not in str(excinfo.value)
+
+    def test_raises_on_non_json_response(self, monkeypatch):
+        request = openmeteo.httpx.Request("GET", openmeteo.FORECAST_URL)
+        response = openmeteo.httpx.Response(200, text="<html>", request=request)
+        monkeypatch.setattr(openmeteo.httpx, "get", MagicMock(return_value=response))
+        with pytest.raises(openmeteo.WeatherServiceError):
+            openmeteo.fetch_current_weather(48.8566, 2.3522)
+
     def test_raises_on_malformed_payload(self, monkeypatch):
         monkeypatch.setattr(
             openmeteo.httpx,
