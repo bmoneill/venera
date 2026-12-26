@@ -130,16 +130,17 @@ prepared once:
    Append the public key to the deploy user's `~/.ssh/authorized_keys` on
    the VPS. Store the private key as the `DEPLOY_SSH_KEY` GitHub Actions
    secret, along with `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_PORT`.
-8. **GHCR access, if packages are private.** GHCR packages default to
-   private for a private repository (and can also be set private
-   explicitly). If so, the VPS needs to authenticate before it can pull
-   images:
-   - Create a fine-grained GitHub Personal Access Token scoped to only
-     `read:packages`.
-   - Store it as a GitHub Actions secret (`GHCR_DEPLOY_TOKEN`) -- do
-     **not** store it anywhere on the VPS disk.
-   - The deploy workflow logs in with this token on the remote host at
-     deploy time (`docker login ghcr.io`), so no persistent credentials
-     are left behind between deploys. If the packages are later made
-     public in GitHub's package settings, this login step (and secret)
-     can be removed from the workflow.
+8. **Pin the VPS host key.** Without this, the deploy workflow connects to
+   whatever server answers at `DEPLOY_HOST` without checking its identity.
+   Print the host key's fingerprint on the VPS:
+   ```shell
+   ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub | cut -d ' ' -f2
+   ```
+   Store the output (`SHA256:...`) as the `DEPLOY_HOST_FINGERPRINT` GitHub
+   Actions secret. Use the ECDSA key if the VPS has one, because the deploy
+   actions choose it over Ed25519. If the host key ever changes, deploys fail
+   until the secret is updated.
+9. **Keep the GHCR packages public.** The VPS pulls the images without
+   logging in, so no registry credentials are stored on it. If the packages
+   are ever made private, the VPS will need its own `docker login ghcr.io`
+   with a token scoped to only `read:packages`.
