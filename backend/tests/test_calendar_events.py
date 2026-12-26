@@ -96,6 +96,13 @@ class TestMoonPhaseEvents:
         )
         assert calendar_events.moon_phase_events() == []
 
+    def test_window_below_float_precision_returns_empty_list(self, monkeypatch):
+        """Skyfield raises an error if the window's start equals its end."""
+        _patch_ephemeris(monkeypatch)
+        find_discrete = MagicMock(side_effect=ValueError("start is later than end"))
+        monkeypatch.setattr(calendar_events.almanac, "find_discrete", find_discrete)
+        assert calendar_events.moon_phase_events(window_days=1e-300) == []
+
     def test_missing_ephemeris_raises(self, monkeypatch):
         _patch_ephemeris(monkeypatch, available=False)
         with pytest.raises(calendar_events.EphemerisUnavailableError):
