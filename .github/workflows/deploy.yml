@@ -73,6 +73,8 @@ jobs:
           # Host key check; skipped while the secret is unset.
           fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
           script: |
+            # Without this, a failed pull still reports a successful deploy.
+            set -e
             cd /opt/venera
             export IMAGE_TAG=${{ github.sha }}
             docker compose -f docker-compose.prod.yml pull
