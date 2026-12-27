@@ -164,7 +164,12 @@ def moon_phase_events(
     _require_ephemeris()
 
     t0 = astronomy.ts.now()
-    t1 = astronomy.ts.tt_jd(t0.tt + window_days)
+    end_tt = t0.tt + window_days
+    if end_tt == t0.tt:
+        # The window is too short to change a Julian date at float precision,
+        # and Skyfield raises an error when the start and end times are equal.
+        return []
+    t1 = astronomy.ts.tt_jd(end_tt)
     times, phases = almanac.find_discrete(t0, t1, almanac.moon_phases(astronomy.eph))
 
     events: list[CalendarEvent] = []

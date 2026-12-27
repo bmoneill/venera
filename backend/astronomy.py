@@ -7,10 +7,13 @@ where the data file is absent; individual endpoints must guard against
 ``None`` or rely on test mocks.
 """
 
+import logging
 import os
 from typing import Any
 
 from skyfield.api import Loader
+
+_LOGGER = logging.getLogger(__name__)
 
 _DATA_DIR: str = os.getenv("EPHEMERIS_DIR", "/app/data")
 
@@ -23,4 +26,4 @@ try:
     ts = _loader.timescale()  # type: ignore[assignment]
 except Exception:
     # Gracefully degrade when the ephemeris data is unavailable (e.g. tests).
-    pass
+    _LOGGER.warning("Could not load the astronomical ephemeris.", exc_info=True)
