@@ -45,6 +45,7 @@ for weather data.
 - Find out when an object will next be in clear view, taking darkness and the
   cloud forecast into account
 - Show the current position and phase of the Moon
+- Use the device's location as the observing location
 - Show the current weather at an observing location
 - Provide a calendar of upcoming Moon phases and the best times to view the
   planets
@@ -86,8 +87,7 @@ docker compose up --build
 ```
 
 The web app is then at <http://localhost:3000> and the API at
-<http://localhost:8000>. The database and ephemeris are kept in the
-`ephemeris_data` volume.
+<http://localhost:8000>. The database is kept in the `ephemeris_data` volume.
 
 ### Running without Docker
 
@@ -99,15 +99,13 @@ Install the backend, with the test and lint tools:
 ```shell
 python3.14 -m venv .venv
 source .venv/bin/activate
-pip install -r backend/requirements.txt pytest pylint
+pip install -r backend/requirements-dev.txt
 ```
 
 Start the backend:
 
 ```shell
-mkdir -p data
-DATABASE_URL=sqlite:///data/venera.db EPHEMERIS_DIR=data \
-  uvicorn backend.main:app --reload
+uvicorn backend.main:app --reload
 ```
 
 The first start downloads the ephemeris (about 17 MB) into `data/`, which Git
@@ -134,11 +132,10 @@ The import script skips a database that already has places in it, so pass
 curl -o data/allCountries.zip https://download.geonames.org/export/dump/allCountries.zip
 curl -o data/admin1CodesASCII.txt https://download.geonames.org/export/dump/admin1CodesASCII.txt
 unzip data/allCountries.zip -d data
-DATABASE_URL=sqlite:///data/venera.db \
-  python -m backend.scripts.import_geonames \
-    --all-countries data/allCountries.txt \
-    --admin1-codes data/admin1CodesASCII.txt \
-    --replace
+python -m backend.scripts.import_geonames \
+  --all-countries data/allCountries.txt \
+  --admin1-codes data/admin1CodesASCII.txt \
+  --replace
 ```
 
 The download is about 400 MB and unzips to about 1.8 GB. The dump files can be
@@ -151,13 +148,13 @@ The backend reads these environment variables:
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `DATABASE_URL` | SQLAlchemy URL of the SQLite database | `sqlite:////app/data/venera.db` |
-| `EPHEMERIS_DIR` | Directory for the ephemeris, downloaded if missing | `/app/data` |
+| `DATABASE_URL` | SQLAlchemy URL of the SQLite database | `data/venera.db` in the repository root |
+| `EPHEMERIS_DIR` | Directory for the ephemeris, downloaded if missing | `data` in the repository root |
 | `ALLOWED_ORIGINS` | Comma-separated origins allowed by CORS | `http://localhost:3000,http://localhost:5173` |
 
-The first two defaults are paths in the Docker image, so set both variables when
-running without Docker. Set them for each command, as shown above, instead of
-exporting them. Otherwise the tests would use your development database.
+In the Docker image, the database is in `/app/data` and the ephemeris is included
+in `/opt/ephemeris`. If you set `DATABASE_URL`, set it for a single command
+instead of exporting it. Otherwise the tests would use your development database.
 
 ### API documentation
 
@@ -170,14 +167,15 @@ With the virtual environment active, test and lint the backend:
 
 ```shell
 python -m pytest backend/tests
-pylint --fail-under=9.0 --ignore-patterns=".*test.*" backend
+pylint --fail-on=E,F,W --fail-under=9.5 --ignore-patterns=".*test.*" backend
 ```
 
-Lint and build the frontend:
+Lint, test and build the frontend:
 
 ```shell
 cd frontend
 npm run lint
+npm test
 npm run build
 ```
 
