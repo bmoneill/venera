@@ -20,6 +20,11 @@ handled by nginx + certbot running directly on the VPS host (outside
 Docker); see [`nginx-venera.conf`](nginx-venera.conf) for a reference host
 nginx config, and the checklist below for the one-time setup.
 
+The workflow first waits until the Bandit, ESLint, Pylint and Pytest workflows
+have passed for the same commit. If one of them fails, nothing is built or
+deployed. After re-running a failed check, re-run the failed jobs of the
+deploy as well.
+
 ## Running manually
 
 For reference (e.g. to debug or redeploy the production stack directly
@@ -29,6 +34,28 @@ from the VPS), you can run the same commands the deploy workflow runs:
 IMAGE_TAG=latest docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
+
+## Logs
+
+[`PRIVACY.md`](../PRIVACY.md) promises that locations are not logged and that
+access logs with IP addresses are kept for no more than 30 days. Only the
+host's nginx logs client addresses. The containers log neither addresses nor
+query strings; their logs are limited by size in `docker-compose.prod.yml`,
+because Docker cannot delete them by age.
+
+nginx quotes whole requests, including locations, in its error messages, so
+both nginx configs only log errors of the level `emerg`. Look for the status
+in the access log instead. The `frontend` container also logs the status it
+got from the backend:
+
+```shell
+docker compose -f docker-compose.prod.yml logs frontend
+```
+
+To see full nginx errors while debugging, lower the level of `error_log` for a
+short time and delete the log afterwards.
+
+The 30 days for the host's logs are up to `logrotate`; see step 6 below.
 
 ## Importing the GeoNames gazetteer
 
@@ -43,20 +70,22 @@ to bundle into the image or import on every startup.
 
 The application database (a SQLite file at `/app/data/venera.db`) lives
 in the `ephemeris_data` named volume, which already persists across
-redeploys, so this only needs to be done once (or after a `--replace`
-refresh) per environment:
+redeploys, so this only needs to be done once per environment, and again
+to refresh the data:
 
-1. On the VPS, download and unzip the GeoNames dump:
-   ```shell
-   curl -O https://download.geonames.org/export/dump/allCountries.zip
-   curl -O https://download.geonames.org/export/dump/admin1CodesASCII.txt
-   unzip allCountries.zip
-   ```
-2. Run the import inside a throwaway container using the same backend
-   image and volume as the deployed stack, mounting the downloaded
-   files read-only:
+1. On the VPS, download and unzip the GeoNames dump into the deploy
+   directory:
    ```shell
    cd /opt/venera
+   curl -fO https://download.geonames.org/export/dump/allCountries.zip
+   curl -fO https://download.geonames.org/export/dump/admin1CodesASCII.txt
+   unzip allCountries.zip
+   ```
+2. From the same directory, run the import inside a throwaway container
+   using the latest backend image and the same volume as the deployed
+   stack, mounting the downloaded files read-only:
+   ```shell
+   docker compose -f docker-compose.prod.yml pull backend
    docker compose -f docker-compose.prod.yml run --rm \
      -v "$PWD":/import:ro \
      backend \
@@ -65,10 +94,23 @@ refresh) per environment:
        --admin1-codes /import/admin1CodesASCII.txt \
        --replace
    ```
-   Omit `--replace` if the table is already populated and you only want
-   to import when empty; the script no-ops in that case.
+   `--replace` is needed even for the first import, because the sample
+   locations are already in the table. Without it, the script does nothing
+   if the table has any rows.
 3. Delete the downloaded dump files once the import finishes -- they're
-   only needed for the one-off import, not by the running application.
+   only needed for the import, not by the running application:
+   ```shell
+   rm allCountries.zip allCountries.txt admin1CodesASCII.txt
+   ```
+
+The application can keep running during the import. It uses the old
+locations until the import finishes, and interrupting the import leaves
+them unchanged. Allow about 6 GB of free disk space: over 2 GB for the
+downloads, and the rest for building the new table next to the old one.
+
+The import switches the database to SQLite's WAL mode. If you copy the
+database while the application is running, copy `venera.db-wal` along with
+`venera.db`.
 
 ## One-time VPS setup checklist
 
@@ -111,7 +153,24 @@ prepared once:
      that it reloads nginx after renewing (certbot's nginx plugin does
      this automatically; if you use a different method, add a
      `--deploy-hook "systemctl reload nginx"` to your renewal config).
-6. **Lock down the firewall.** Using `ufw` (or equivalent), allow only:
+6. **Limit how long nginx logs are kept.** Debian and Ubuntu install
+   `/etc/logrotate.d/nginx` together with nginx. Make sure that its entry for
+   `/var/log/nginx/*.log` contains these lines:
+   ```
+   daily
+   rotate 14
+   ifempty
+   ```
+   This keeps logs for about 15 days. Replace `notifempty` if it is there:
+   with it, old logs stay as long as there are no new requests. Change the
+   existing file instead of adding another one, because `logrotate` rejects a
+   log that is listed twice. Then check the result, and that the timer is
+   active:
+   ```shell
+   sudo logrotate --debug /etc/logrotate.d/nginx
+   systemctl list-timers logrotate.timer
+   ```
+7. **Lock down the firewall.** Using `ufw` (or equivalent), allow only:
    - SSH (22 by default -- ideally key-only auth; consider moving it to a
      non-default port and/or installing `fail2ban`)
    - HTTP (80) and HTTPS (443), for nginx/certbot
@@ -122,7 +181,7 @@ prepared once:
    neither is reachable from outside the host. nginx is the only intended
    ingress point (see the network/port layout in `docker-compose.prod.yml`).
 
-7. **Generate a dedicated deploy SSH keypair.** Generate an SSH keypair
+8. **Generate a dedicated deploy SSH keypair.** Generate an SSH keypair
    specifically for GitHub Actions deploys (do not reuse a personal key):
    ```shell
    ssh-keygen -t ed25519 -f venera_deploy_key -C "github-actions-deploy"
@@ -130,7 +189,7 @@ prepared once:
    Append the public key to the deploy user's `~/.ssh/authorized_keys` on
    the VPS. Store the private key as the `DEPLOY_SSH_KEY` GitHub Actions
    secret, along with `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_PORT`.
-8. **Pin the VPS host key.** Without this, the deploy workflow connects to
+9. **Pin the VPS host key.** Without this, the deploy workflow connects to
    whatever server answers at `DEPLOY_HOST` without checking its identity.
    Print the host key's fingerprint on the VPS:
    ```shell
@@ -140,7 +199,7 @@ prepared once:
    Actions secret. Use the ECDSA key if the VPS has one, because the deploy
    actions choose it over Ed25519. If the host key ever changes, deploys fail
    until the secret is updated.
-9. **Keep the GHCR packages public.** The VPS pulls the images without
-   logging in, so no registry credentials are stored on it. If the packages
-   are ever made private, the VPS will need its own `docker login ghcr.io`
-   with a token scoped to only `read:packages`.
+10. **Keep the GHCR packages public.** The VPS pulls the images without
+    logging in, so no registry credentials are stored on it. If the packages
+    are ever made private, the VPS will need its own `docker login ghcr.io`
+    with a token scoped to only `read:packages`.

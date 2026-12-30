@@ -30,13 +30,16 @@ class _FakeTimeScalar:
 
 
 class _FakeTimes:
-    """A stand-in for an array Skyfield ``Time``, supporting ``__getitem__``."""
+    """A stand-in for an array Skyfield ``Time``."""
 
     def __init__(self, n: int):
         self._n = n
 
     def __getitem__(self, index):
         return _FakeTimeScalar(index)
+
+    def utc_datetime(self):
+        return [self[index].utc_datetime() for index in range(self._n)]
 
 
 class _FakeAngleArray:
@@ -47,13 +50,19 @@ class _FakeAngleArray:
 
 
 def _patch_astronomy(
-    monkeypatch, target_alt, target_az, sun_alt, bsp_name="mars barycenter"
+    monkeypatch,
+    target_alt,
+    target_az,
+    sun_alt,
+    bsp_name="mars barycenter",
+    sun_az=None,
 ):
     """Patch ``backend.astronomy.eph``/``ts`` for a deterministic sample run.
 
     ``target_alt``, ``target_az``, and ``sun_alt`` are equal-length
     sequences representing the sampled altitude/azimuth values (in
-    degrees) at each simulated time step.
+    degrees) at each simulated time step. Returns the mocked Skyfield
+    observer.
     """
     from backend import astronomy
 
@@ -68,7 +77,7 @@ def _patch_astronomy(
     sun_apparent = MagicMock()
     sun_apparent.altaz.return_value = (
         _FakeAngleArray(sun_alt),
-        _FakeAngleArray([0.0] * n),
+        _FakeAngleArray([0.0] * n if sun_az is None else sun_az),
         None,
     )
 
@@ -113,6 +122,7 @@ def _patch_astronomy(
 
     monkeypatch.setattr(astronomy, "eph", mock_eph)
     monkeypatch.setattr(astronomy, "ts", mock_ts)
+    return observer
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +151,7 @@ class TestFindNextViewingWindow:
         """The first sample meeting both criteria should be returned, not the last."""
         _patch_astronomy(
             monkeypatch,
-            target_alt=[5.0, 10.0, 20.0, 25.0],
+            target_alt=[5.0, 9.0, 20.0, 25.0],
             target_az=[0.0, 0.0, 90.0, 95.0],
             sun_alt=[-20.0, -20.0, -20.0, -20.0],
         )
@@ -349,6 +359,141 @@ class TestFindBestViewingMoment:
         assert moment is not None
         assert moment.cloud_cover_pct is None
         assert moment.weather_description is None
+
+
+# ---------------------------------------------------------------------------
+# find_viewing_moments
+# ---------------------------------------------------------------------------
+
+
+class TestFindViewingMoments:
+    """Tests for :func:`visibility.find_viewing_moments`."""
+
+    def test_returns_soonest_and_best_from_one_sample(self, monkeypatch):
+        """Both moments should be found without computing the sky twice."""
+        observer = _patch_astronomy(
+            monkeypatch,
+            target_alt=[5.0, 20.0, 45.0, 30.0],
+            target_az=[90.0, 100.0, 110.0, 120.0],
+            sun_alt=[-20.0] * 4,
+        )
+        soonest, best = visibility.find_viewing_moments(
+            "mars", visibility.sample_sky(LOCATION)
+        )
+        assert soonest.altitude_degrees == pytest.approx(20.0)
+        assert best.altitude_degrees == pytest.approx(45.0)
+        assert observer.at.call_count == 1
+
+    def test_shared_sky_is_not_sampled_again(self, monkeypatch):
+        observer = _patch_astronomy(
+            monkeypatch, target_alt=[20.0], target_az=[0.0], sun_alt=[-20.0]
+        )
+        sky = visibility.sample_sky(LOCATION)
+        for name in ("mars", "sirius"):
+            assert visibility.find_viewing_moments(name, sky).best
+        assert observer.at.call_count == 1
+
+    def test_none_found(self, monkeypatch):
+        _patch_astronomy(
+            monkeypatch, target_alt=[5.0], target_az=[0.0], sun_alt=[-20.0]
+        )
+        assert visibility.find_viewing_moments(
+            "mars", visibility.sample_sky(LOCATION)
+        ) == (None, None)
+
+    def test_venus_can_be_soonest_in_daylight_but_is_best_in_the_dark(
+        self, monkeypatch
+    ):
+        _patch_astronomy(
+            monkeypatch,
+            target_alt=[60.0, 25.0],
+            target_az=[180.0, 250.0],
+            sun_alt=[30.0, -8.0],
+            sun_az=[230.0, 290.0],
+            bsp_name="venus barycenter",
+        )
+        soonest, best = visibility.find_viewing_moments(
+            "venus", visibility.sample_sky(LOCATION)
+        )
+        assert soonest.altitude_degrees == pytest.approx(60.0)
+        assert best.altitude_degrees == pytest.approx(25.0)
+
+    def test_best_prefers_a_fully_dark_sky_to_twilight(self, monkeypatch):
+        _patch_astronomy(
+            monkeypatch,
+            target_alt=[40.0, 30.0],
+            target_az=[180.0, 200.0],
+            sun_alt=[-6.0, -12.0],
+        )
+        soonest, best = visibility.find_viewing_moments(
+            "sirius", visibility.sample_sky(LOCATION)
+        )
+        assert soonest.altitude_degrees == pytest.approx(40.0)
+        assert best.altitude_degrees == pytest.approx(30.0)
+
+    def test_daylight_is_best_if_there_is_nothing_else(self, monkeypatch):
+        _patch_astronomy(
+            monkeypatch,
+            target_alt=[40.0, 60.0],
+            target_az=[180.0, 180.0],
+            sun_alt=[30.0, 30.0],
+            sun_az=[270.0, 270.0],
+            bsp_name="venus barycenter",
+        )
+        best = visibility.find_viewing_moments(
+            "venus", visibility.sample_sky(LOCATION)
+        ).best
+        assert best.altitude_degrees == pytest.approx(60.0)
+
+    @pytest.mark.parametrize(
+        ("name", "equipment"),
+        [("sirius", "naked_eye"), ("neptune", "binoculars"), ("pluto", "telescope")],
+    )
+    def test_reports_the_equipment_needed(self, monkeypatch, name, equipment):
+        _patch_astronomy(
+            monkeypatch, target_alt=[40.0], target_az=[0.0], sun_alt=[-20.0]
+        )
+        soonest, best = visibility.find_viewing_moments(
+            name, visibility.sample_sky(LOCATION)
+        )
+        assert soonest.equipment == best.equipment == equipment
+
+    def test_a_planets_moon_is_never_naked_eye(self, monkeypatch):
+        """The rules must know a moon's key once it resolves to a target."""
+        _patch_astronomy(
+            monkeypatch, target_alt=[40.0], target_az=[0.0], sun_alt=[-20.0]
+        )
+        monkeypatch.setattr(
+            visibility, "_resolve_target", lambda key: (MagicMock(), "Moon")
+        )
+        soonest, _best = visibility.find_viewing_moments(
+            "Ganymede", visibility.sample_sky(LOCATION)
+        )
+        assert soonest.equipment == "binoculars"
+
+
+class TestForecastMask:
+    """Tests for :func:`visibility._forecast_mask`."""
+
+    @pytest.mark.parametrize("hours", [0, 1, 2, 5])
+    def test_agrees_with_the_forecast_lookup(self, hours):
+        """The mask must use the same hour as the cloud cover it reports."""
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        forecast = openmeteo.HourlyForecast(
+            times=[start + timedelta(hours=hour) for hour in range(hours)],
+            cloud_cover_pct=[10.0, 90.0, 50.0, 51.0, 0.0][:hours],
+            precipitation_probability_pct=[0.0] * hours,
+            weather_code=[0] * hours,
+        )
+        moments = [start + timedelta(minutes=10 * i) for i in range(-9, 40)]
+        times = MagicMock()
+        times.utc_datetime.return_value = moments
+        sky = visibility.SkySample(times, None, np.zeros(49), np.zeros(49))
+
+        mask = visibility._forecast_mask(sky, forecast)
+
+        cover = [forecast.cloud_cover_at(moment) for moment in moments]
+        assert mask.tolist() == [value is None or value <= 50.0 for value in cover]
 
 
 # ---------------------------------------------------------------------------

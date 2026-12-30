@@ -1,0 +1,12 @@
+# Files the image does not need, or that must not leak into it.
+.dockerignore
+Dockerfile
+requirements-dev.txt
+tests
+**/__pycache__
+**/*.py[co]
+**/.pytest_cache
+.venv
+venv
+.env
+**/*.db

@@ -1,0 +1,10 @@
+# Files the build does not need. A local node_modules would overwrite the one
+# that npm ci installs in the image.
+.dockerignore
+Dockerfile
+node_modules
+dist
+coverage
+.env
+.env.local
+.env.*.local

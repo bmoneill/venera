@@ -12,8 +12,9 @@ same moons' positions.
 """
 
 import math
-from typing import Any, Optional
+from typing import Any
 
+import numpy as np
 from skyfield.magnitudelib import planetary_magnitude
 
 #: The Sun's apparent visual magnitude at a distance of exactly 1 AU.
@@ -25,10 +26,12 @@ SUN_MAGNITUDE_AT_1AU: float = -26.74
 #: * Pluto -- too faint/far for the Mallama & Hilton (2018) formulas
 #:   Skyfield implements.
 #: * The major moons of Jupiter and Saturn -- mean opposition
-#:   magnitudes. Their brightness does vary somewhat with orbital
-#:   phase, but not enough to change whether they clear the naked-eye
-#:   limit (none of them do), so a fixed value is an acceptable
-#:   approximation for this app's "is it visible right now" check.
+#:   magnitudes. Their brightness does vary somewhat with distance and
+#:   orbital phase, but a fixed value is close enough to choose the
+#:   equipment needed. The four moons of Jupiter are brighter than the
+#:   naked-eye limit, but the planet's glare hides them, so
+#:   :func:`backend.visibility_rules.required_equipment` does not go by
+#:   magnitude alone for moons.
 STATIC_MAGNITUDES: dict[str, float] = {
     "pluto": 15.1,
     "io": 5.0,
@@ -42,6 +45,19 @@ STATIC_MAGNITUDES: dict[str, float] = {
     "rhea": 9.7,
     "titan": 8.4,
     "iapetus": 11.0,
+}
+
+#: Mean apparent magnitudes of the planets, from Mallama & Hilton (2018).
+#: Used when Skyfield cannot compute a magnitude for the current geometry
+#: (for example, for Saturn when its rings are tilted the most).
+MEAN_PLANET_MAGNITUDES: dict[str, float] = {
+    "mercury": 0.23,
+    "venus": -4.14,
+    "mars": 0.71,
+    "jupiter": -2.20,
+    "saturn": 0.46,
+    "uranus": 5.68,
+    "neptune": 7.78,
 }
 
 #: Approximate literature V-band apparent magnitudes for the curated
@@ -142,7 +158,7 @@ def sun_magnitude(distance_au: float) -> float:
     return SUN_MAGNITUDE_AT_1AU + 5.0 * math.log10(distance_au)
 
 
-def moon_magnitude(phase_angle_degrees: float) -> float:
+def moon_magnitude(phase_angle_degrees: Any) -> Any:
     """Approximate apparent magnitude of the Moon for a given phase angle.
 
     Uses the empirical formula from Allen's *Astrophysical Quantities*
@@ -153,34 +169,60 @@ def moon_magnitude(phase_angle_degrees: float) -> float:
 
     Args:
         phase_angle_degrees: The Sun-Moon-observer phase angle, in
-            degrees (0 = full Moon, 180 = new Moon).
+            degrees (0 = full Moon, 180 = new Moon). Either a single
+            value or a NumPy array.
 
     Returns:
-        The Moon's approximate apparent visual magnitude.
+        The Moon's approximate apparent visual magnitude, in the same
+        shape as ``phase_angle_degrees``.
     """
     phase = abs(phase_angle_degrees)
     return -12.73 + 0.026 * phase + 4e-9 * phase**4
 
 
-def planet_magnitude(apparent: Any) -> Optional[float]:
+def planet_magnitude(key: str, apparent: Any) -> np.ndarray:
     """Apparent magnitude of a Mercury-Neptune planet, via Skyfield.
 
     Args:
-        apparent: An observer-relative apparent position (as returned
-            by ``observer.at(t).observe(target).apparent()``) of one of
-            the planets Skyfield's formulas cover.
+        key: Lowercase planet name (must be a key of
+            :data:`MEAN_PLANET_MAGNITUDES`).
+        apparent: An observer-relative apparent position of the planet
+            (as returned by
+            ``observer.at(t).observe(target).apparent()``), for one or
+            more times.
 
     Returns:
-        The planet's apparent visual magnitude, or ``None`` if
-        Skyfield either doesn't recognise the target (e.g. it isn't
-        one of Mercury-Neptune) or can't compute a magnitude for the
-        current geometry (certain Saturn/Neptune phase-angle edge
-        cases -- see :func:`skyfield.magnitudelib.planetary_magnitude`).
+        The planet's apparent visual magnitude at each time. The mean
+        magnitude is used where Skyfield can't compute one (certain
+        Saturn/Neptune edge cases -- see
+        :func:`skyfield.magnitudelib.planetary_magnitude`).
     """
     try:
-        value = float(planetary_magnitude(apparent))
+        values = np.asarray(planetary_magnitude(apparent), dtype=float)
     except ValueError:
-        return None
-    if math.isnan(value):
-        return None
-    return value
+        values = np.asarray(math.nan)
+    return np.where(np.isnan(values), MEAN_PLANET_MAGNITUDES[key], values)
+
+
+def apparent_magnitude(key: str, apparent: Any, sun: Any) -> Any:
+    """Apparent magnitude of any object in the catalogs.
+
+    Args:
+        key: Lowercase name of the object.
+        apparent: The object's observer-relative apparent position, for
+            one or more times.
+        sun: The Sun from the loaded ephemeris, used for the Moon's phase.
+
+    Returns:
+        The object's apparent visual magnitude: a single value for objects
+        with a fixed magnitude, or else one value for each time.
+    """
+    if key in NAMED_STAR_MAGNITUDES:
+        return NAMED_STAR_MAGNITUDES[key]
+    if key in STATIC_MAGNITUDES:
+        return STATIC_MAGNITUDES[key]
+    if key == "sun":
+        return sun_magnitude(apparent.distance().au)
+    if key == "moon":
+        return moon_magnitude(apparent.phase_angle(sun).degrees)
+    return planet_magnitude(key, apparent)

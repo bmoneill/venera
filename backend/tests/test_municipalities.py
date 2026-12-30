@@ -13,7 +13,20 @@ class TestSuggestMunicipalities:
     def test_result_shape(self, client):
         response = client.get("/api/municipalities", params={"query": "Par"})
         item = response.json()[0]
-        assert set(item.keys()) == {"name", "territory", "country", "label"}
+        assert set(item.keys()) == {
+            "name",
+            "territory",
+            "country",
+            "label",
+            "latitude",
+            "longitude",
+        }
+
+    def test_coordinates_identify_the_suggested_place(self, client):
+        response = client.get("/api/municipalities", params={"query": "Paris"})
+        texas = next(m for m in response.json() if m["territory"] == "Texas")
+        assert texas["latitude"] == 33.6609
+        assert texas["longitude"] == -95.5555
 
     def test_blank_query_returns_empty_list(self, client):
         response = client.get("/api/municipalities", params={"query": ""})
