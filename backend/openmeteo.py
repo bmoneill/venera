@@ -13,11 +13,14 @@ for readability.
 """
 
 import bisect
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx2 as httpx
+
+_LOGGER = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -89,7 +92,7 @@ def describe_weather_code(weather_code: int) -> str:
 
 
 @dataclass(frozen=True)
-class CurrentWeather:
+class CurrentWeather:  # pylint: disable=too-many-instance-attributes
     """A snapshot of current weather conditions at a location.
 
     Attributes:
@@ -122,20 +125,23 @@ class CurrentWeather:
 
 @dataclass(frozen=True)
 class HourlyForecast:
-    """An hourly cloud-cover/precipitation/weather-code forecast time series.
+    """An hourly cloud-cover/weather-code forecast time series.
 
     Attributes:
         times: UTC timestamps for each hourly sample, in ascending order.
-        cloud_cover_pct: Total cloud cover (percentage) at each sample time.
+        cloud_cover_pct: Total cloud cover (percentage) at each sample time,
+            or ``None`` for a sample Open-Meteo has no value for.
+        weather_code: WMO weather interpretation code at each sample time,
+            or ``None`` for a sample Open-Meteo has no value for.
         precipitation_probability_pct: Precipitation probability
-            (percentage) at each sample time.
-        weather_code: WMO weather interpretation code at each sample time.
+            (percentage) at each sample time. Nothing uses it, so
+            :func:`fetch_hourly_forecast` leaves it empty.
     """
 
     times: list[datetime]
-    cloud_cover_pct: list[float]
-    precipitation_probability_pct: list[float]
-    weather_code: list[int]
+    cloud_cover_pct: list[Optional[float]]
+    weather_code: list[Optional[int]]
+    precipitation_probability_pct: list[float] = field(default_factory=list)
 
     def _nearest_index(self, when: datetime) -> Optional[int]:
         """Return the index of the sample hour closest to ``when``.
@@ -166,7 +172,7 @@ class HourlyForecast:
 
         Returns:
             The cloud cover percentage, or ``None`` if ``when`` falls
-            outside the forecast's time range.
+            outside the forecast's time range or the sample has no value.
         """
         index = self._nearest_index(when)
         return None if index is None else self.cloud_cover_pct[index]
@@ -176,7 +182,7 @@ class HourlyForecast:
 
         Returns:
             The weather code, or ``None`` if ``when`` falls outside the
-            forecast's time range.
+            forecast's time range or the sample has no value.
         """
         index = self._nearest_index(when)
         return None if index is None else self.weather_code[index]
@@ -197,6 +203,22 @@ def _parse_iso_utc(value: str) -> datetime:
         A timezone-aware UTC :class:`datetime`.
     """
     return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+
+
+def _log_failure(error: Exception) -> None:
+    """Log why the weather service could not be used.
+
+    Callers often carry on without weather data, so this may be the only
+    trace of the failure. The error's own message is left out, because it can
+    quote the request URL including the observer's coordinates.
+
+    Args:
+        error: The error raised by the request or while reading the response.
+    """
+    reason = type(error).__name__
+    if isinstance(error, httpx.HTTPStatusError):
+        reason += f" (status {error.response.status_code})"
+    _LOGGER.warning("The Open-Meteo weather service failed: %s", reason)
 
 
 def _request(params: dict[str, Any]) -> dict[str, Any]:
@@ -221,10 +243,13 @@ def _request(params: dict[str, Any]) -> dict[str, Any]:
         response.raise_for_status()
         return cast_to_dict(response.json())
     except httpx.HTTPError as exc:
+        _log_failure(exc)
+        # "from None" keeps the request URL out of any logged traceback.
         raise WeatherServiceError(
             "Failed to reach the Open-Meteo weather service."
-        ) from exc
+        ) from None
     except ValueError as exc:
+        _log_failure(exc)
         raise WeatherServiceError(
             "Unexpected response from the weather service."
         ) from exc
@@ -299,6 +324,7 @@ def fetch_current_weather(latitude: float, longitude: float) -> CurrentWeather:
             is_day=bool(current["is_day"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
+        _log_failure(exc)
         raise WeatherServiceError(
             "Unexpected response shape from the weather service."
         ) from exc
@@ -307,7 +333,7 @@ def fetch_current_weather(latitude: float, longitude: float) -> CurrentWeather:
 def fetch_hourly_forecast(
     latitude: float, longitude: float, days: int = MAX_FORECAST_DAYS
 ) -> HourlyForecast:
-    """Fetch an hourly cloud-cover/precipitation/weather-code forecast.
+    """Fetch an hourly cloud-cover/weather-code forecast.
 
     Args:
         latitude: Observer latitude, in decimal degrees.
@@ -326,7 +352,7 @@ def fetch_hourly_forecast(
         {
             "latitude": latitude,
             "longitude": longitude,
-            "hourly": "cloud_cover,precipitation_probability,weather_code",
+            "hourly": "cloud_cover,weather_code",
             "forecast_days": max(1, min(days, MAX_FORECAST_DAYS)),
             "timezone": "UTC",
         }
@@ -335,13 +361,15 @@ def fetch_hourly_forecast(
         hourly = payload["hourly"]
         return HourlyForecast(
             times=[_parse_iso_utc(t) for t in hourly["time"]],
-            cloud_cover_pct=[float(v) for v in hourly["cloud_cover"]],
-            precipitation_probability_pct=[
-                float(v) for v in hourly["precipitation_probability"]
+            cloud_cover_pct=[
+                None if v is None else float(v) for v in hourly["cloud_cover"]
             ],
-            weather_code=[int(v) for v in hourly["weather_code"]],
+            weather_code=[
+                None if v is None else int(v) for v in hourly["weather_code"]
+            ],
         )
     except (KeyError, TypeError, ValueError) as exc:
+        _log_failure(exc)
         raise WeatherServiceError(
             "Unexpected response shape from the weather service."
         ) from exc
