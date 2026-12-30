@@ -1,0 +1,26 @@
+/* ── Location field ────────────────────────────────────────── */
+
+.location-btn {
+    background: transparent;
+    border: none;
+    color: var(--accent);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.78rem;
+    letter-spacing: 0.03em;
+    padding: 0.45rem 0.25rem;
+}
+
+.location-btn:hover:not(:disabled) {
+    text-decoration: underline;
+}
+
+.location-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.location-error {
+    font-size: 0.8rem;
+    color: var(--error-text);
+}
