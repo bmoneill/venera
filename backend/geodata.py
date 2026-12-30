@@ -36,7 +36,8 @@ _CSV_FIELDS: tuple[str, ...] = ("name", "territory", "country", "latitude", "lon
 # The separator's two alternatives never compete for the same whitespace, so
 # matching stays linear on hostile input such as "9" plus thousands of spaces.
 _LAT_LON_RE = re.compile(
-    r"^\s*(?P<lat>[+-]?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)" r"(?P<lon>[+-]?\d+(?:\.\d+)?)\s*$"
+    r"^\s*(?P<lat>[+-]?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)"
+    r"(?P<lon>[+-]?\d+(?:\.\d+)?)\s*$"
 )
 
 #: Longest accepted location string. The longest label in the GeoNames
