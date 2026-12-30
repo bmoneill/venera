@@ -10,7 +10,39 @@ permissions:
   contents: read
 
 jobs:
+  # The checks already run for every push to main. Waiting for those runs, rather
+  # than calling the workflows from here, avoids running each of them twice.
+  checks:
+    runs-on: ubuntu-latest
+    # Also ends the wait if a check never starts for this commit.
+    timeout-minutes: 30
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the checks of this commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          for check in bandit eslint pylint pytest; do
+            while true; do
+              # Pull request runs test a merge result, not the commit itself.
+              result=$(gh run list --workflow "$check.yml" --commit "$COMMIT" \
+                --json event,status,conclusion \
+                --jq 'map(select(.event != "pull_request")) | .[0] // empty | "\(.status) \(.conclusion)"'
+              ) || result="unknown"
+              echo "$check: ${result:-not started}"
+              case "$result" in
+                "completed success") break ;;
+                "completed "*) echo "::error::$check did not pass"; exit 1 ;;
+              esac
+              sleep 15
+            done
+          done
+
   build-and-push:
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read

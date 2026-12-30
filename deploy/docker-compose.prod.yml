@@ -31,6 +31,12 @@ services:
     expose:
       - "8000"
     restart: unless-stopped
+    # Container logs are bounded by size, not by age.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   frontend:
     image: ghcr.io/bmoneill/venera/frontend:${IMAGE_TAG:-latest}
@@ -41,6 +47,11 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   internal:

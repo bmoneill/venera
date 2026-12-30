@@ -560,6 +560,7 @@ class SqlMunicipalityGazetteer:
     def __len__(self) -> int:
         session = self._session_factory()
         try:
+            # pylint: disable-next=not-callable
             return session.query(func.count(MunicipalityRow.id)).scalar() or 0
         finally:
             session.close()
@@ -704,7 +705,7 @@ def get_gazetteer() -> "MunicipalityGazetteer | SqlMunicipalityGazetteer":
     Returns:
         The shared gazetteer instance.
     """
-    global _gazetteer
+    global _gazetteer  # pylint: disable=global-statement
     if _gazetteer is None:
         _gazetteer = SqlMunicipalityGazetteer()
     return _gazetteer
@@ -712,7 +713,7 @@ def get_gazetteer() -> "MunicipalityGazetteer | SqlMunicipalityGazetteer":
 
 def reset_gazetteer_cache() -> None:
     """Clear the cached gazetteer singleton (primarily for use in tests)."""
-    global _gazetteer
+    global _gazetteer  # pylint: disable=global-statement
     _gazetteer = None
 
 

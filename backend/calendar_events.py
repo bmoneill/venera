@@ -13,7 +13,7 @@ Calendars are expensive to compute, so results are cached for a short time
 (see :mod:`backend.calendar_cache`), and only a few are computed at once.
 
 This module has no FastAPI/HTTP dependencies. The ``/api/calendar`` router
-in :mod:`backend.calendar` is responsible for translating its exceptions
+in :mod:`backend.calendar_router` is responsible for translating its exceptions
 into HTTP responses.
 """
 

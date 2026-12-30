@@ -6,6 +6,12 @@ services:
     volumes:
       - ephemeris_data:/app/data
     restart: unless-stopped
+    # Container logs are bounded by size, not by age.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   frontend:
     build: ./frontend
@@ -14,6 +20,11 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   ephemeris_data:

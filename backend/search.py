@@ -7,11 +7,12 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Optional, cast
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from skyfield.api import Star, wgs84
 
 from . import astronomy, compass, geodata, magnitudes, moons, openmeteo
+from .ephemeris import require_ephemeris
 from .geodata import ResolvedLocation
 from .location import resolve_location
 from .visibility_rules import (
@@ -536,7 +537,9 @@ def suggest_objects(
     return _suggest_objects(query, limit=limit)
 
 
-@router.get("/search", response_model=SearchResult)
+@router.get(
+    "/search", response_model=SearchResult, dependencies=[Depends(require_ephemeris)]
+)
 def search_object(
     name: str,
     coordinates: str,

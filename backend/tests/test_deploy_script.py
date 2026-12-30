@@ -1,7 +1,7 @@
-"""Checks that the VPS deploy script fails when one of its commands fails.
+"""Checks that a deploy stops when a check or one of its commands fails.
 
-The script is read from the deploy workflow and run with a stand-in ``docker``
-that records how it was called, so no containers or servers are involved.
+The scripts are read from the deploy workflow and run with a stand-in ``docker``
+or ``gh``, so no containers, servers or workflow runs are involved.
 """
 
 import os
@@ -23,6 +23,18 @@ _PRUNE: str = "image prune -f"
 _FAKE_DOCKER: str = """#!/bin/sh
 echo "$IMAGE_TAG|$*" >> "$DOCKER_LOG"
 [ "$*" != "$DOCKER_FAILS_ON" ]
+"""
+
+_FAKE_GH: str = """#!/bin/sh
+# Called as: gh run list --workflow <file> ...
+echo "$4" >> "$GH_LOG"
+if [ "$4" != "$ODD_WORKFLOW" ]; then
+  echo "completed success"
+elif [ "$(grep -c "$4" "$GH_LOG")" -eq 1 ]; then
+  echo "$FIRST_RESULT"
+else
+  echo "$LATER_RESULT"
+fi
 """
 
 
@@ -115,3 +127,80 @@ def test_deploy_fails_without_the_app_directory(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert not result.docker_calls
+
+
+def _run_checks(
+    tmp_path: Path, workflow: str = "", first: str = "", later: str = ""
+) -> tuple[int, list[str]]:
+    """Run the script that waits for the checks.
+
+    Args:
+        tmp_path: Directory for the stand-in commands and their log.
+        workflow: The workflow file whose run did not simply succeed.
+        first: The state of that run when it is first looked up.
+        later: The state of that run from then on.
+
+    Returns:
+        The exit code, and the workflow files in the order of their lookups.
+    """
+    jobs = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    for name, content in (("gh", _FAKE_GH), ("sleep", "#!/bin/sh\n")):
+        command = tmp_path / name
+        command.write_text(content, encoding="utf-8")
+        command.chmod(0o755)
+    log = tmp_path / "gh.log"
+    log.touch()
+
+    completed = subprocess.run(
+        ["bash", "-e", "-c", jobs["checks"]["steps"][0]["run"]],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "COMMIT": "abc123",
+            "GH_LOG": str(log),
+            "ODD_WORKFLOW": workflow,
+            "FIRST_RESULT": first,
+            "LATER_RESULT": later,
+        },
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    return completed.returncode, log.read_text(encoding="utf-8").splitlines()
+
+
+def test_nothing_is_built_or_deployed_before_the_checks() -> None:
+    """Both later jobs depend on the checks, directly or indirectly."""
+    jobs = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+    assert jobs["build-and-push"]["needs"] == "checks"
+    assert jobs["deploy"]["needs"] == "build-and-push"
+
+
+def test_deploy_requires_every_check(tmp_path: Path) -> None:
+    """Every other workflow in the repository has to pass first."""
+    exit_code, lookups = _run_checks(tmp_path)
+
+    assert exit_code == 0
+    others = {path.name for path in _WORKFLOW.parent.glob("*.yml")} - {_WORKFLOW.name}
+    assert set(lookups) == others
+
+
+@pytest.mark.parametrize("state", ["", "queued ", "in_progress "])
+def test_deploy_waits_for_unfinished_checks(tmp_path: Path, state: str) -> None:
+    """A run that has not started or finished yet is looked up again."""
+    exit_code, lookups = _run_checks(
+        tmp_path, "pytest.yml", first=state, later="completed success"
+    )
+
+    assert exit_code == 0
+    assert lookups.count("pytest.yml") == 2
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped"])
+def test_deploy_stops_when_a_check_does_not_pass(
+    tmp_path: Path, conclusion: str
+) -> None:
+    """Anything but success stops the deploy."""
+    exit_code, _ = _run_checks(tmp_path, "pylint.yml", first=f"completed {conclusion}")
+
+    assert exit_code != 0
