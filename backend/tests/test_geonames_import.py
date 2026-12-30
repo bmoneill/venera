@@ -1,12 +1,16 @@
 """Tests for the streaming GeoNames importer (``backend.geonames_import``)."""
 
-import textwrap
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
-from backend import geonames_import
+from backend import geodata, geonames_import
 from backend.database import Base
 from backend.models import Municipality as MunicipalityRow
 
@@ -335,3 +339,239 @@ class TestImportGeonames:
         )
         assert len(progress_calls) > 0
         assert progress_calls[-1] == 3
+
+    def test_excludes_places_that_no_longer_exist(self, tmp_path, admin1_codes_path):
+        path = tmp_path / "former.txt"
+        codes = ["PPL", "PPLCH", "PPLH", "PPLQ", "PPLW"]
+        path.write_text(
+            "".join(_geonames_line(f"Place {code}", code=code) for code in codes),
+            encoding="utf-8",
+        )
+        rows = geonames_import.iter_populated_places(path, {})
+        assert [row.name for row in rows] == ["Place PPL"]
+
+    def test_places_are_findable_by_name_and_ascii_name(
+        self, file_engine, tmp_path, admin1_codes_path
+    ):
+        path = tmp_path / "accents.txt"
+        path.write_text(
+            _geonames_line("Łódź", "Lodz")
+            + _geonames_line("Köln", "Koeln")
+            + _geonames_line("Асенова махала", "Asenova makhala")
+            + _geonames_line("Ndumba Segundo", "NdumbaSegundo"),
+            encoding="utf-8",
+        )
+        geonames_import.import_geonames(file_engine, path, admin1_codes_path)
+        gazetteer = geodata.SqlMunicipalityGazetteer(sessionmaker(bind=file_engine))
+        for query, name in [
+            ("Łódź", "Łódź"),
+            ("Lodz", "Łódź"),
+            ("Köln", "Köln"),
+            ("Koln", "Köln"),
+            ("Koeln", "Köln"),
+            ("Асенова махала", "Асенова махала"),
+            ("Asenova makhala", "Асенова махала"),
+            ("Ndumba Segundo", "Ndumba Segundo"),
+        ]:
+            assert [m.name for m in gazetteer.find(query)] == [name]
+            assert [m.name for m in gazetteer.suggest(query)] == [name]
+
+
+# ---------------------------------------------------------------------------
+# Replacing the table of a live database
+# ---------------------------------------------------------------------------
+
+
+def _geonames_line(name, ascii_name=None, code="PPL"):
+    """Return one allCountries.txt line for a populated place."""
+    columns = [""] * 19
+    columns[1:3] = [name, ascii_name or name]
+    columns[4:9] = ["1.0", "2.0", "P", code, "US"]
+    columns[10] = "NY"
+    columns[14] = "1"
+    return "\t".join(columns) + "\n"
+
+
+def _names(engine):
+    """Return the names in the municipalities table."""
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT name FROM municipalities"))
+        return {row.name for row in rows}
+
+
+@pytest.fixture
+def database_path(tmp_path):
+    return tmp_path / "live.db"
+
+
+@pytest.fixture
+def file_engine(database_path):
+    eng = create_engine(f"sqlite:///{database_path}")
+    Base.metadata.create_all(bind=eng)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def seeded_engine(file_engine):
+    """A file database that holds one old row."""
+    with file_engine.begin() as connection:
+        connection.execute(
+            MunicipalityRow.__table__.insert(),
+            {
+                "name": "Old Town",
+                "search_name": "old town",
+                "territory": "New York",
+                "country": "United States",
+                "latitude": 1.0,
+                "longitude": 2.0,
+                "population": 0,
+            },
+        )
+    return file_engine
+
+
+@pytest.fixture
+def many_places_path(tmp_path):
+    """A GeoNames file too large for SQLite's cache.
+
+    SQLite has to write to disk before the import commits, which is when an
+    import can lock out readers or corrupt the database.
+    """
+    path = tmp_path / "many.txt"
+    with path.open("w", encoding="utf-8") as fh:
+        fh.writelines(_geonames_line(f"New Town {i}") for i in range(60_000))
+    return path
+
+
+class TestReplaceLiveDatabase:
+    """The application keeps working while its table is replaced."""
+
+    def test_old_rows_stay_readable_until_the_import_finishes(
+        self, seeded_engine, database_path, many_places_path, admin1_codes_path
+    ):
+        reader = create_engine(
+            f"sqlite:///{database_path}", connect_args={"timeout": 0}
+        )
+        # Open a pooled connection before the import, as the application has.
+        assert _names(reader) == {"Old Town"}
+        seen = []
+        geonames_import.import_geonames(
+            seeded_engine,
+            many_places_path,
+            admin1_codes_path,
+            replace_existing=True,
+            progress_every=20_000,
+            on_progress=lambda _: seen.append(_names(reader)),
+        )
+        assert len(seen) >= 3
+        assert all(names == {"Old Town"} for names in seen)
+        assert len(_names(reader)) == 60_000
+        reader.dispose()
+
+    def test_schema_matches_the_model_after_replacing(
+        self, tmp_path, seeded_engine, all_countries_path, admin1_codes_path
+    ):
+        geonames_import.import_geonames(
+            seeded_engine, all_countries_path, admin1_codes_path, replace_existing=True
+        )
+        fresh = create_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
+        Base.metadata.create_all(bind=fresh)
+
+        def describe(engine):
+            inspector = inspect(engine)
+            indexes = inspector.get_indexes("municipalities")
+            return (
+                inspector.get_table_names(),
+                [
+                    (column["name"], str(column["type"]), column["nullable"])
+                    for column in inspector.get_columns("municipalities")
+                ],
+                inspector.get_pk_constraint("municipalities")["constrained_columns"],
+                sorted(
+                    (ix["name"], ix["column_names"], ix["unique"]) for ix in indexes
+                ),
+            )
+
+        assert describe(seeded_engine) == describe(fresh)
+
+    def test_failed_import_keeps_the_old_rows(
+        self, seeded_engine, all_countries_path, admin1_codes_path
+    ):
+        def fail(_):
+            raise RuntimeError("interrupted")
+
+        with pytest.raises(RuntimeError):
+            geonames_import.import_geonames(
+                seeded_engine,
+                all_countries_path,
+                admin1_codes_path,
+                replace_existing=True,
+                on_progress=fail,
+            )
+        assert _names(seeded_engine) == {"Old Town"}
+        assert inspect(seeded_engine).get_table_names() == ["municipalities"]
+
+    def test_file_without_places_keeps_the_old_rows(
+        self, seeded_engine, tmp_path, admin1_codes_path
+    ):
+        path = tmp_path / "wrong.txt"
+        path.write_text("not a GeoNames file\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="No populated places"):
+            geonames_import.import_geonames(
+                seeded_engine, path, admin1_codes_path, replace_existing=True
+            )
+        assert _names(seeded_engine) == {"Old Town"}
+
+    @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="needs SIGKILL")
+    def test_killed_import_leaves_an_intact_database(
+        self,
+        seeded_engine,
+        database_path,
+        many_places_path,
+        all_countries_path,
+        admin1_codes_path,
+    ):
+        script = (
+            "import os, signal, sys\n"
+            "from sqlalchemy import create_engine\n"
+            "from backend.geonames_import import import_geonames\n"
+            "import_geonames(\n"
+            "    create_engine(sys.argv[1]), sys.argv[2], sys.argv[3],\n"
+            "    replace_existing=True, progress_every=40_000,\n"
+            "    on_progress=lambda _: os.kill(os.getpid(), signal.SIGKILL),\n"
+            ")\n"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                script,
+                f"sqlite:///{database_path}",
+                str(many_places_path),
+                str(admin1_codes_path),
+            ],
+            cwd=Path(__file__).resolve().parents[2],
+            env=os.environ,
+            check=False,
+        )
+        assert result.returncode == -signal.SIGKILL
+
+        log_path = Path(f"{database_path}-wal")
+        assert log_path.stat().st_size > 0
+        with seeded_engine.connect() as connection:
+            check = connection.execute(text("PRAGMA integrity_check")).scalar()
+        assert check == "ok"
+        assert _names(seeded_engine) == {"Old Town"}
+        assert inspect(seeded_engine).get_table_names() == ["municipalities"]
+
+        # The next import cleans up the log and succeeds.
+        geonames_import.import_geonames(
+            seeded_engine, all_countries_path, admin1_codes_path, replace_existing=True
+        )
+        assert _names(seeded_engine) == {
+            "Testville",
+            "São Testo",
+            "Prishtina Testburg",
+        }
+        assert log_path.stat().st_size == 0

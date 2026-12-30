@@ -70,20 +70,22 @@ to bundle into the image or import on every startup.
 
 The application database (a SQLite file at `/app/data/venera.db`) lives
 in the `ephemeris_data` named volume, which already persists across
-redeploys, so this only needs to be done once (or after a `--replace`
-refresh) per environment:
+redeploys, so this only needs to be done once per environment, and again
+to refresh the data:
 
-1. On the VPS, download and unzip the GeoNames dump:
-   ```shell
-   curl -O https://download.geonames.org/export/dump/allCountries.zip
-   curl -O https://download.geonames.org/export/dump/admin1CodesASCII.txt
-   unzip allCountries.zip
-   ```
-2. Run the import inside a throwaway container using the same backend
-   image and volume as the deployed stack, mounting the downloaded
-   files read-only:
+1. On the VPS, download and unzip the GeoNames dump into the deploy
+   directory:
    ```shell
    cd /opt/venera
+   curl -fO https://download.geonames.org/export/dump/allCountries.zip
+   curl -fO https://download.geonames.org/export/dump/admin1CodesASCII.txt
+   unzip allCountries.zip
+   ```
+2. From the same directory, run the import inside a throwaway container
+   using the latest backend image and the same volume as the deployed
+   stack, mounting the downloaded files read-only:
+   ```shell
+   docker compose -f docker-compose.prod.yml pull backend
    docker compose -f docker-compose.prod.yml run --rm \
      -v "$PWD":/import:ro \
      backend \
@@ -92,10 +94,23 @@ refresh) per environment:
        --admin1-codes /import/admin1CodesASCII.txt \
        --replace
    ```
-   Omit `--replace` if the table is already populated and you only want
-   to import when empty; the script no-ops in that case.
+   `--replace` is needed even for the first import, because the sample
+   locations are already in the table. Without it, the script does nothing
+   if the table has any rows.
 3. Delete the downloaded dump files once the import finishes -- they're
-   only needed for the one-off import, not by the running application.
+   only needed for the import, not by the running application:
+   ```shell
+   rm allCountries.zip allCountries.txt admin1CodesASCII.txt
+   ```
+
+The application can keep running during the import. It uses the old
+locations until the import finishes, and interrupting the import leaves
+them unchanged. Allow about 6 GB of free disk space: over 2 GB for the
+downloads, and the rest for building the new table next to the old one.
+
+The import switches the database to SQLite's WAL mode. If you copy the
+database while the application is running, copy `venera.db-wal` along with
+`venera.db`.
 
 ## One-time VPS setup checklist
 

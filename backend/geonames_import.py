@@ -14,10 +14,11 @@ gazetteer as two plain-text, tab-separated files:
 This module streams ``allCountries.txt`` line-by-line -- it never reads
 the file into memory -- filters it down to populated places, joins in
 the admin1 region name and full country name, and bulk-inserts the
-result into the application's ``municipalities`` table (see
-:mod:`backend.models`) using batched, low-overhead SQLAlchemy Core
+result into a new table using batched, low-overhead SQLAlchemy Core
 ``INSERT`` statements (not the ORM, which is far slower for millions of
-rows).
+rows). The new table then replaces the application's ``municipalities``
+table (see :mod:`backend.models`) in the same transaction, so readers see
+either all of the old rows or all of the new ones.
 
 See ``backend/scripts/import_geonames.py`` for the command-line entry
 point.
@@ -27,21 +28,30 @@ from dataclasses import dataclass
 from pathlib import Path  # pylint: disable=unused-import  # used in annotations
 from typing import Callable, Iterable, Iterator, Optional
 
-from sqlalchemy import insert
-from sqlalchemy.engine import Engine
+from sqlalchemy import MetaData, insert, select
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.schema import CreateTable, DropTable
 
 from .countries import country_name
-from .geodata import fold_ascii
 from .models import Municipality as MunicipalityRow
+from .spelling import search_keys
 
 #: GeoNames feature codes (all feature class "P") that are excluded by
 #: default: "sections" of a populated place (basically neighborhoods,
 #: not independently-locatable places), sub-city/village localities too
-#: minor to be a useful search result, and abandoned/historical places.
-DEFAULT_EXCLUDED_FEATURE_CODES: frozenset[str] = frozenset({"PPLX", "PPLL", "PPLQ"})
+#: minor to be a useful search result, and places that no longer exist:
+#: abandoned (PPLQ), historical (PPLH), and destroyed (PPLW) places, and
+#: historical capitals (PPLCH). See https://www.geonames.org/export/codes.html
+#: for the full list.
+DEFAULT_EXCLUDED_FEATURE_CODES: frozenset[str] = frozenset(
+    {"PPLX", "PPLL", "PPLQ", "PPLH", "PPLW", "PPLCH"}
+)
 
 #: Number of rows buffered in memory before each bulk ``INSERT``.
 DEFAULT_BATCH_SIZE: int = 20_000
+
+_TABLE = MunicipalityRow.__table__
+_STAGING_TABLE_NAME = "municipalities_import"
 
 # Column indices within a tab-separated allCountries.txt row. See
 # https://download.geonames.org/export/dump/readme.txt for the full spec.
@@ -64,6 +74,7 @@ class GeonamesRow:
     """A single populated place parsed from ``allCountries.txt``."""
 
     name: str
+    ascii_name: str
     territory: str
     country: str
     latitude: float
@@ -71,7 +82,7 @@ class GeonamesRow:
     population: int
 
 
-def load_admin1_names(path: "str | Path") -> dict[str, str]:
+def load_admin1_names(path: str | Path) -> dict[str, str]:
     """Parse ``admin1CodesASCII.txt`` into a ``code -> name`` lookup.
 
     This file is small (a few thousand rows) so it is loaded in full;
@@ -99,7 +110,7 @@ def load_admin1_names(path: "str | Path") -> dict[str, str]:
 
 
 def iter_populated_places(
-    all_countries_path: "str | Path",
+    all_countries_path: str | Path,
     admin1_names: dict[str, str],
     exclude_feature_codes: frozenset[str] = DEFAULT_EXCLUDED_FEATURE_CODES,
 ) -> Iterator[GeonamesRow]:
@@ -159,6 +170,7 @@ def iter_populated_places(
 
             yield GeonamesRow(
                 name=name,
+                ascii_name=columns[_COL_ASCIINAME].strip(),
                 territory=territory,
                 country=country_name(country_code),
                 latitude=latitude,
@@ -167,24 +179,31 @@ def iter_populated_places(
             )
 
 
-def _to_row_mapping(row: GeonamesRow) -> dict:
-    """Convert a :class:`GeonamesRow` into a ``municipalities`` row mapping."""
-    return {
-        "name": row.name,
-        "search_name": fold_ascii(row.name),
-        "territory": row.territory,
-        "country": row.country,
-        "latitude": row.latitude,
-        "longitude": row.longitude,
-        "population": row.population,
-    }
+def _to_row_mappings(row: GeonamesRow) -> list[dict]:
+    """Convert a :class:`GeonamesRow` into ``municipalities`` row mappings.
+
+    Returns:
+        One mapping per spelling the place should be findable under.
+    """
+    return [
+        {
+            "name": row.name,
+            "search_name": search_key,
+            "territory": row.territory,
+            "country": row.country,
+            "latitude": row.latitude,
+            "longitude": row.longitude,
+            "population": row.population,
+        }
+        for search_key in search_keys(row.name, row.ascii_name)
+    ]
 
 
 def _batched(rows: Iterable[GeonamesRow], batch_size: int) -> Iterator[list[dict]]:
     """Group an iterable of :class:`GeonamesRow` into row-mapping batches."""
     batch: list[dict] = []
     for row in rows:
-        batch.append(_to_row_mapping(row))
+        batch.extend(_to_row_mappings(row))
         if len(batch) >= batch_size:
             yield batch
             batch = []
@@ -192,10 +211,83 @@ def _batched(rows: Iterable[GeonamesRow], batch_size: int) -> Iterator[list[dict
         yield batch
 
 
+def _use_wal(connection: Connection) -> None:
+    """Switch a SQLite database to write-ahead logging.
+
+    With SQLite's default rollback journal, a transaction this large locks
+    out readers long before it commits. In WAL mode readers keep seeing the
+    old data until the commit, and a killed import leaves only log entries
+    that SQLite ignores. The mode is stored in the database file, and other
+    open connections pick it up by themselves.
+    """
+    connection.exec_driver_sql("PRAGMA journal_mode = WAL").close()
+    # SQLite only opens the log on the next read, and a checkpoint before that
+    # fails with "database table is locked".
+    connection.execute(select(_TABLE.c.id).limit(1)).close()
+    connection.commit()
+
+
+def _truncate_wal(connection: Connection) -> None:
+    """Move committed data out of SQLite's log and free the log's disk space.
+
+    The log grows to the size of the import, and SQLite would otherwise keep
+    it that large while the application has the database open.
+    """
+    connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").close()
+    connection.commit()
+
+
+def _insert_rows(
+    connection: Connection,
+    rows: Iterable[GeonamesRow],
+    batch_size: int,
+    progress_every: int,
+    on_progress: Optional[Callable[[int], None]],
+) -> int:
+    """Create the staging table and fill it.
+
+    The table has no secondary indexes yet, because building them once at
+    the end is much faster than updating them for every row.
+
+    Returns:
+        The number of rows inserted.
+    """
+    staging = _TABLE.to_metadata(MetaData(), name=_STAGING_TABLE_NAME)
+    connection.execute(CreateTable(staging))
+
+    insert_stmt = insert(staging)
+    total_inserted = 0
+    next_progress_at = progress_every
+    for batch in _batched(rows, batch_size):
+        connection.execute(insert_stmt, batch)
+        total_inserted += len(batch)
+        if on_progress is not None and total_inserted >= next_progress_at:
+            on_progress(total_inserted)
+            next_progress_at += progress_every
+
+    if on_progress is not None:
+        on_progress(total_inserted)
+    return total_inserted
+
+
+def _swap_in_staging_table(connection: Connection) -> None:
+    """Replace the ``municipalities`` table with the filled staging table.
+
+    Index names are unique per database, so the indexes that the model
+    declares can only be created once the old table is gone.
+    """
+    connection.execute(DropTable(_TABLE))
+    connection.exec_driver_sql(
+        f"ALTER TABLE {_STAGING_TABLE_NAME} RENAME TO {_TABLE.name}"
+    )
+    for index in sorted(_TABLE.indexes, key=lambda index: str(index.name)):
+        index.create(connection)
+
+
 def import_geonames(
     engine: Engine,
-    all_countries_path: "str | Path",
-    admin1_codes_path: "str | Path",
+    all_countries_path: str | Path,
+    admin1_codes_path: str | Path,
     *,
     batch_size: int = DEFAULT_BATCH_SIZE,
     exclude_feature_codes: frozenset[str] = DEFAULT_EXCLUDED_FEATURE_CODES,
@@ -207,75 +299,74 @@ def import_geonames(
 
     Streams ``allCountries.txt`` (never loading it fully into memory),
     filters it down to populated places, and bulk-inserts the result in
-    batches within a single transaction for speed. Uses SQLAlchemy Core
-    (not the ORM) since ORM object construction is far too slow for a
-    multi-million-row import.
+    batches into a new table that then replaces ``municipalities``. Uses
+    SQLAlchemy Core (not the ORM) since ORM object construction is far too
+    slow for a multi-million-row import.
+
+    Everything happens in one transaction. The application can keep reading
+    the old rows during the import, and an interrupted import changes
+    nothing. SQLite databases are left in WAL mode (see :func:`_use_wal`).
 
     Args:
         engine: The SQLAlchemy engine to import into.
         all_countries_path: Path to GeoNames' ``allCountries.txt``.
         admin1_codes_path: Path to GeoNames' ``admin1CodesASCII.txt``.
-        batch_size: Number of rows per ``INSERT`` statement.
+        batch_size: Approximate number of rows per ``INSERT`` statement.
         exclude_feature_codes: Populated-place feature codes to skip
             (see :data:`DEFAULT_EXCLUDED_FEATURE_CODES`).
-        replace_existing: If ``True``, delete all existing
-            ``municipalities`` rows before importing. If ``False``
+        replace_existing: If ``True``, replace all existing
+            ``municipalities`` rows with the imported ones. If ``False``
             (default) and the table is already populated, the import is
             skipped entirely (mirrors
             :func:`backend.geodata.seed_municipalities_from_csv`'s
             no-op-when-seeded behavior).
         progress_every: Log a progress update via ``on_progress`` every
-            this many rows processed.
+            this many rows inserted.
         on_progress: Optional callback invoked with the running count of
-            rows *processed* (not necessarily inserted) every
-            ``progress_every`` rows, for progress reporting in a CLI.
+            rows inserted every ``progress_every`` rows, for progress
+            reporting in a CLI.
 
     Returns:
         The number of rows inserted (``0`` if the table was already
-        populated and ``replace_existing`` is ``False``).
+        populated and ``replace_existing`` is ``False``). A place with
+        several spellings counts once per spelling.
+
+    Raises:
+        ValueError: If ``allCountries.txt`` contains no populated places.
+            The existing rows are kept.
     """
-    table = MunicipalityRow.__table__
+    is_sqlite = engine.dialect.name == "sqlite"
 
     with engine.connect() as connection:
-        # SQLite-specific speed tuning for the duration of this bulk
-        # import. Must run before any transaction is opened (SQLite
-        # refuses to change these mid-transaction), and is safe here
-        # because the whole import runs as a single transaction: a crash
-        # mid-import simply loses the transaction, rather than
-        # corrupting data.
-        if engine.dialect.name == "sqlite":
-            connection.exec_driver_sql("PRAGMA synchronous = OFF")
-            connection.exec_driver_sql("PRAGMA journal_mode = MEMORY")
-            connection.commit()
+        if is_sqlite:
+            _use_wal(connection)
+            # An interrupted import can leave a large log behind.
+            _truncate_wal(connection)
 
         with connection.begin():
+            if is_sqlite:
+                # Python's driver only opens a transaction before INSERT and
+                # the like, so CREATE TABLE would be committed on its own.
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+
             already_seeded = (
-                connection.execute(table.select().limit(1)).first() is not None
+                connection.execute(select(_TABLE.c.id).limit(1)).first() is not None
             )
-            if already_seeded:
-                if not replace_existing:
-                    return 0
-                connection.execute(table.delete())
+            if already_seeded and not replace_existing:
+                return 0
 
             admin1_names = load_admin1_names(admin1_codes_path)
             rows = iter_populated_places(
                 all_countries_path, admin1_names, exclude_feature_codes
             )
+            total_inserted = _insert_rows(
+                connection, rows, batch_size, progress_every, on_progress
+            )
+            if total_inserted == 0:
+                raise ValueError(f"No populated places found in {all_countries_path}.")
+            _swap_in_staging_table(connection)
 
-            insert_stmt = insert(table)
-            total_inserted = 0
-            total_processed = 0
-            next_progress_at = progress_every
-
-            for batch in _batched(rows, batch_size):
-                connection.execute(insert_stmt, batch)
-                total_inserted += len(batch)
-                total_processed += len(batch)
-                if on_progress is not None and total_processed >= next_progress_at:
-                    on_progress(total_processed)
-                    next_progress_at += progress_every
-
-            if on_progress is not None:
-                on_progress(total_processed)
+        if is_sqlite:
+            _truncate_wal(connection)
 
     return total_inserted
