@@ -30,8 +30,8 @@ SAMPLE_EVENTS = [
 
 
 def _patch_build_calendar(monkeypatch, value=None, error=None):
-    """Patch ``calendar.calendar_events.build_calendar`` to return or raise."""
-    from backend import calendar as calendar_router_module
+    """Patch ``calendar_router.calendar_events.build_calendar`` to return or raise."""
+    from backend import calendar_router as calendar_router_module
 
     if error is not None:
         mock_build = MagicMock(side_effect=error)

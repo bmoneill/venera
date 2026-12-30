@@ -6,7 +6,7 @@ notable celestial events over a bounded future window: Moon phase changes
 moment for each visible solar-system planet.
 
 This module has no FastAPI/HTTP dependencies. The ``/api/calendar`` router
-in :mod:`backend.calendar` is responsible for translating its exceptions
+in :mod:`backend.calendar_router` is responsible for translating its exceptions
 into HTTP responses.
 """
 
