@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import astronomy, geodata
+from .access_log import keep_locations_out_of_logs
 from .calendar_router import router as calendar_router
 from .database import Base, SessionLocal, engine
 from .ephemeris import require_ephemeris
@@ -52,6 +53,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     finally:
         stop.set()
 
+
+keep_locations_out_of_logs()
 
 Base.metadata.create_all(bind=engine)
 
