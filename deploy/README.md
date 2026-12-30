@@ -103,6 +103,20 @@ to refresh the data:
    rm allCountries.zip allCountries.txt admin1CodesASCII.txt
    ```
 
+To fill the local development stack instead, download the files into the
+repository root and run the import from there:
+
+```shell
+docker compose build backend
+docker compose run --rm \
+  -v "$PWD":/import:ro \
+  backend \
+  python -m backend.scripts.import_geonames \
+    --all-countries /import/allCountries.txt \
+    --admin1-codes /import/admin1CodesASCII.txt \
+    --replace
+```
+
 The application can keep running during the import. It uses the old
 locations until the import finishes, and interrupting the import leaves
 them unchanged. Allow about 6 GB of free disk space: over 2 GB for the

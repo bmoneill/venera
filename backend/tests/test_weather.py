@@ -1,5 +1,6 @@
 """Tests for the /api/weather endpoint."""
 
+import dataclasses
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -53,6 +54,19 @@ class TestWeatherEndpoint:
         response = client.get("/api/weather", params={"coordinates": "48.8566, 2.3522"})
         assert response.status_code == 200
         assert response.json()["location"] == "48.8566, 2.3522"
+
+    def test_missing_values_are_null(self, client, monkeypatch):
+        value = dataclasses.replace(
+            SAMPLE_WEATHER, wind_speed_kmh=None, weather_code=None, is_day=None
+        )
+        _patch_current_weather(monkeypatch, value=value)
+        response = client.get("/api/weather", params=PARIS)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["wind_speed_kmh"] is None
+        assert data["is_day"] is None
+        assert data["description"] == "Unknown"
+        assert data["cloud_cover_pct"] == 25.0
 
 
 class TestWeatherEndpointErrors:

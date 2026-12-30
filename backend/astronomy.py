@@ -9,20 +9,18 @@ guarded by :func:`backend.ephemeris.require_ephemeris`.
 
 import logging
 import os
-import tempfile
 import threading
+from pathlib import Path
 from typing import Any
 
 from skyfield.api import Loader
 
+from .ephemeris_file import ensure_ephemeris
 from .paths import DEFAULT_DATA_DIR
 
 _LOGGER = logging.getLogger(__name__)
 
 _DATA_DIR: str = os.getenv("EPHEMERIS_DIR", str(DEFAULT_DATA_DIR))
-
-#: File name of the JPL ephemeris.
-EPHEMERIS_FILE: str = "de421.bsp"
 
 #: How long to wait between attempts to load a missing ephemeris, in seconds.
 RETRY_INTERVAL_SECONDS: float = 60.0
@@ -37,16 +35,9 @@ def _open_ephemeris() -> tuple[Any, Any]:
     Returns:
         A tuple of ``(ephemeris, timescale)``.
     """
+    path = ensure_ephemeris(Path(_DATA_DIR))
     loader = Loader(_DATA_DIR)
-    path = loader.path_to(EPHEMERIS_FILE)
-    if not os.path.exists(path):
-        # Skyfield leaves the partial file behind when a download breaks off.
-        # In a temporary directory it is removed, so retries cannot fill the disk.
-        with tempfile.TemporaryDirectory(dir=_DATA_DIR) as partial_dir:
-            partial_loader = Loader(partial_dir)
-            partial_loader.download(EPHEMERIS_FILE)
-            os.replace(partial_loader.path_to(EPHEMERIS_FILE), path)
-    return loader(EPHEMERIS_FILE), loader.timescale()
+    return loader(path.name), loader.timescale()
 
 
 def is_available() -> bool:

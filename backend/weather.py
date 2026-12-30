@@ -3,6 +3,7 @@ location, sourced from the Open-Meteo API.
 """
 
 from datetime import datetime
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
@@ -16,19 +17,22 @@ from .location import resolve_location
 
 
 class WeatherReport(BaseModel):
-    """Current weather conditions at a resolved observer location."""
+    """Current weather conditions at a resolved observer location.
+
+    A measurement is ``None`` if the weather service has no value for it.
+    """
 
     location: str
     time: datetime
-    temperature_c: float
-    apparent_temperature_c: float
-    humidity_pct: float
-    cloud_cover_pct: float
-    precipitation_mm: float
-    wind_speed_kmh: float
-    weather_code: int
+    temperature_c: Optional[float]
+    apparent_temperature_c: Optional[float]
+    humidity_pct: Optional[float]
+    cloud_cover_pct: Optional[float]
+    precipitation_mm: Optional[float]
+    wind_speed_kmh: Optional[float]
+    weather_code: Optional[int]
     description: str
-    is_day: bool
+    is_day: Optional[bool]
 
 
 # ---------------------------------------------------------------------------

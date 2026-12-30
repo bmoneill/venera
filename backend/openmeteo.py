@@ -95,6 +95,8 @@ def describe_weather_code(weather_code: int) -> str:
 class CurrentWeather:  # pylint: disable=too-many-instance-attributes
     """A snapshot of current weather conditions at a location.
 
+    Every value except ``time`` is ``None`` if Open-Meteo has none for it.
+
     Attributes:
         time: UTC timestamp of the observation.
         temperature_c: Air temperature, in degrees Celsius.
@@ -108,18 +110,20 @@ class CurrentWeather:  # pylint: disable=too-many-instance-attributes
     """
 
     time: datetime
-    temperature_c: float
-    apparent_temperature_c: float
-    humidity_pct: float
-    cloud_cover_pct: float
-    precipitation_mm: float
-    wind_speed_kmh: float
-    weather_code: int
-    is_day: bool
+    temperature_c: Optional[float]
+    apparent_temperature_c: Optional[float]
+    humidity_pct: Optional[float]
+    cloud_cover_pct: Optional[float]
+    precipitation_mm: Optional[float]
+    wind_speed_kmh: Optional[float]
+    weather_code: Optional[int]
+    is_day: Optional[bool]
 
     @property
     def description(self) -> str:
         """A short human-readable description of ``weather_code``."""
+        if self.weather_code is None:
+            return "Unknown"
         return describe_weather_code(self.weather_code)
 
 
@@ -191,6 +195,16 @@ class HourlyForecast:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _optional_float(value: Any) -> Optional[float]:
+    """Convert a value from the weather service, keeping ``None`` as it is."""
+    return None if value is None else float(value)
+
+
+def _optional_int(value: Any) -> Optional[int]:
+    """Convert a value from the weather service, keeping ``None`` as it is."""
+    return None if value is None else int(value)
 
 
 def _parse_iso_utc(value: str) -> datetime:
@@ -312,16 +326,17 @@ def fetch_current_weather(latitude: float, longitude: float) -> CurrentWeather:
     )
     try:
         current = payload["current"]
+        is_day = current["is_day"]
         return CurrentWeather(
             time=_parse_iso_utc(current["time"]),
-            temperature_c=float(current["temperature_2m"]),
-            apparent_temperature_c=float(current["apparent_temperature"]),
-            humidity_pct=float(current["relative_humidity_2m"]),
-            cloud_cover_pct=float(current["cloud_cover"]),
-            precipitation_mm=float(current["precipitation"]),
-            wind_speed_kmh=float(current["wind_speed_10m"]),
-            weather_code=int(current["weather_code"]),
-            is_day=bool(current["is_day"]),
+            temperature_c=_optional_float(current["temperature_2m"]),
+            apparent_temperature_c=_optional_float(current["apparent_temperature"]),
+            humidity_pct=_optional_float(current["relative_humidity_2m"]),
+            cloud_cover_pct=_optional_float(current["cloud_cover"]),
+            precipitation_mm=_optional_float(current["precipitation"]),
+            wind_speed_kmh=_optional_float(current["wind_speed_10m"]),
+            weather_code=_optional_int(current["weather_code"]),
+            is_day=None if is_day is None else bool(is_day),
         )
     except (KeyError, TypeError, ValueError) as exc:
         _log_failure(exc)
@@ -361,12 +376,8 @@ def fetch_hourly_forecast(
         hourly = payload["hourly"]
         return HourlyForecast(
             times=[_parse_iso_utc(t) for t in hourly["time"]],
-            cloud_cover_pct=[
-                None if v is None else float(v) for v in hourly["cloud_cover"]
-            ],
-            weather_code=[
-                None if v is None else int(v) for v in hourly["weather_code"]
-            ],
+            cloud_cover_pct=[_optional_float(v) for v in hourly["cloud_cover"]],
+            weather_code=[_optional_int(v) for v in hourly["weather_code"]],
         )
     except (KeyError, TypeError, ValueError) as exc:
         _log_failure(exc)

@@ -37,6 +37,32 @@ describe('WeatherPage', () => {
         ).toBeInTheDocument()
     })
 
+    it('shows a dash for values the weather service does not have', async () => {
+        mockApi({
+            '/api/municipalities': [],
+            '/api/weather': {
+                location: '10.0000, 20.0000',
+                time: '2026-12-30T10:00:00Z',
+                temperature_c: 21.5,
+                apparent_temperature_c: null,
+                humidity_pct: null,
+                cloud_cover_pct: 0,
+                precipitation_mm: null,
+                wind_speed_kmh: null,
+                weather_code: null,
+                description: 'Unknown',
+                is_day: null,
+            },
+        })
+        renderApp('/weather')
+        await userEvent.type(screen.getByRole('combobox'), '10, 20{Enter}')
+
+        expect(await screen.findByText('Unknown')).toBeInTheDocument()
+        expect(cellText('Wind Speed')).toContain('—')
+        expect(cellText('Cloud Cover')).toContain('0%')
+        expect(screen.queryByText('Nighttime')).not.toBeInTheDocument()
+    })
+
     it('shows an error', async () => {
         mockApi({
             '/api/municipalities': [],

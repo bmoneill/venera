@@ -1,7 +1,6 @@
 """Tests for how the API behaves with and without the ephemeris."""
 
 import threading
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -89,28 +88,3 @@ def test_no_retry_when_loaded(monkeypatch) -> None:
     monkeypatch.setattr(astronomy.threading, "Thread", thread)
     astronomy.keep_trying_to_load(threading.Event())
     thread.assert_not_called()
-
-
-def test_interrupted_download_leaves_no_files(monkeypatch, tmp_path: Path) -> None:
-    """A download that breaks off does not use up disk space."""
-
-    def break_off(_url, path, *_args, **_kwargs):
-        Path(f"{path}.download").write_bytes(b"partial")
-        raise OSError("connection lost")
-
-    monkeypatch.setattr(astronomy, "_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("skyfield.iokit.download", break_off)
-    assert astronomy.load() is False
-    assert not list(tmp_path.iterdir())
-
-
-def test_download_ends_up_in_the_data_directory(monkeypatch, tmp_path: Path) -> None:
-    """A completed download is moved into place and opened from there."""
-    monkeypatch.setattr(astronomy, "_DATA_DIR", str(tmp_path / "new"))
-    monkeypatch.setattr(
-        "skyfield.iokit.download",
-        lambda _url, path, *_args, **_kwargs: Path(path).write_bytes(b"not a kernel"),
-    )
-    assert astronomy.load() is False
-    names = [entry.name for entry in (tmp_path / "new").iterdir()]
-    assert names == [astronomy.EPHEMERIS_FILE]

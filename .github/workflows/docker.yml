@@ -1,0 +1,27 @@
+name: Docker
+
+# Pushes to main are left out, because the deploy workflow builds the images then.
+on:
+  pull_request:
+    branches: [main, testing]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the images and wait until the containers are healthy
+        run: docker compose up --build --wait --wait-timeout 180
+      - name: Request a page and the API through nginx
+        run: |
+          curl --fail --silent --show-error --output /dev/null http://localhost:3000/
+          curl --fail --silent --show-error http://localhost:3000/api/moon
+      - name: Show the container logs
+        if: always()
+        run: docker compose logs
