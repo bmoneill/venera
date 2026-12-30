@@ -1,5 +1,6 @@
-"""Viewing-recommendation router — suggest the soonest time a celestial
-object will be in clear view from a user-supplied observer location.
+"""Viewing-recommendation router — suggest the soonest and the best time a
+celestial object will be in clear view from a user-supplied observer
+location.
 """
 
 from datetime import datetime
@@ -12,6 +13,12 @@ from . import openmeteo, visibility
 from .geodata import ResolvedLocation
 from .location import resolve_location
 from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
+from .visibility import ViewingMoment, ViewingMoments
+from .visibility_rules import (
+    MAX_SUN_ALTITUDE_FAINT_DEGREES,
+    Equipment,
+    describe_sky,
+)
 
 # ---------------------------------------------------------------------------
 # Response schema
@@ -19,7 +26,13 @@ from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
 
 
 class ViewingRecommendation(BaseModel):
-    """The soonest "clear view" moment for a celestial object, if any."""
+    """The soonest and best "clear view" moments for a celestial object.
+
+    ``time`` and the fields after it, up to ``equipment``, describe the
+    soonest moment. The ``best_*`` fields describe the moment when the
+    object is best placed. All of them are ``None`` if the object will not
+    be in clear view. ``equipment`` is also ``None`` for the Sun.
+    """
 
     name: str
     type: str
@@ -31,6 +44,10 @@ class ViewingRecommendation(BaseModel):
     sun_altitude_degrees: Optional[float] = None
     cloud_cover_pct: Optional[float] = None
     weather_description: Optional[str] = None
+    equipment: Optional[Equipment] = None
+    best_time: Optional[datetime] = None
+    best_altitude_degrees: Optional[float] = None
+    best_azimuth_degrees: Optional[float] = None
     search_window_days: float
     message: str
 
@@ -92,6 +109,69 @@ def _fetch_weather_forecast(
         return None
 
 
+def _format_time(moment: ViewingMoment) -> str:
+    """Format the time of a viewing moment for use in a message.
+
+    Args:
+        moment: The moment to describe.
+
+    Returns:
+        The time, along with a note if the sky will not be dark.
+    """
+    text = moment.time.strftime("%Y-%m-%d %H:%M UTC")
+    if moment.sun_altitude_degrees > MAX_SUN_ALTITUDE_FAINT_DEGREES:
+        text += f" (in {describe_sky(moment.sun_altitude_degrees)})"
+    return text
+
+
+def _viewing_advice(key: str, moment: ViewingMoment) -> str:
+    """Say what the observer needs, beyond a clear sky, to see an object.
+
+    Args:
+        key: Lowercase name of the object.
+        moment: The moment at which the object will be seen.
+
+    Returns:
+        A sentence with a leading space, or an empty string if there is
+        nothing to add.
+    """
+    if key == "sun":
+        return " Never look at the Sun without a certified solar filter."
+    if moment.equipment == "binoculars":
+        return " You will need binoculars."
+    if moment.equipment == "telescope":
+        return " You will need a telescope."
+    return ""
+
+
+def _build_message(
+    key: str, location: ResolvedLocation, moments: ViewingMoments
+) -> str:
+    """Summarise when and how to see an object in plain English.
+
+    Args:
+        key: Lowercase name of the object.
+        location: The observer's resolved location.
+        moments: The viewing moments found, which must not be ``None``.
+
+    Returns:
+        The message to show to the user.
+    """
+    soonest, best = moments
+    message = (
+        f"Next in clear view from {location.label} at {_format_time(soonest)}."
+        f"{_viewing_advice(key, soonest)}"
+    )
+    if soonest.weather_description is not None:
+        message += f" Expected sky: {soonest.weather_description.lower()}."
+    if best.time != soonest.time:
+        message += (
+            f" It will be best placed at {_format_time(best)}, "
+            f"{best.altitude_degrees:.0f}° above the horizon."
+        )
+    return message
+
+
 # ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
@@ -107,9 +187,10 @@ def recommend_viewing_time(
     """Recommend the soonest time a celestial object will be in clear view.
 
     "Clear view" means the object is comfortably above the horizon and
-    the sky is dark enough to see it with the naked eye (except for the
-    Sun, which requires daylight instead). The search covers the next
-    :data:`backend.visibility.DEFAULT_SEARCH_WINDOW_DAYS` days.
+    the sky is clear and dark enough for its brightness (see
+    :mod:`backend.visibility_rules`). Objects that need binoculars or a
+    telescope are included, and the response says so. The search covers
+    the next :data:`backend.visibility.DEFAULT_SEARCH_WINDOW_DAYS` days.
 
     Args:
         name: Case-insensitive object name (e.g. ``"Sirius"``, ``"Mars"``).
@@ -118,8 +199,8 @@ def recommend_viewing_time(
             ``"lat, lon"`` coordinates.
 
     Returns:
-        A :class:`ViewingRecommendation` describing the soonest matching
-        moment, or indicating that none was found within the search
+        A :class:`ViewingRecommendation` describing the soonest and best
+        matching moments, or indicating that none was found within the search
         window.
 
     Raises:
@@ -132,11 +213,12 @@ def recommend_viewing_time(
     weather_forecast = _fetch_weather_forecast(
         location, visibility.DEFAULT_SEARCH_WINDOW_DAYS
     )
-    moment = visibility.find_next_viewing_window(
-        name, location, weather_forecast=weather_forecast
+    moments = visibility.find_viewing_moments(
+        name, visibility.sample_sky(location), weather_forecast=weather_forecast
     )
+    moment, best = moments
 
-    if moment is None:
+    if moment is None or best is None:
         return ViewingRecommendation(
             name=display_name,
             type=type_label,
@@ -150,10 +232,6 @@ def recommend_viewing_time(
             ),
         )
 
-    formatted_time = moment.time.strftime("%Y-%m-%d %H:%M UTC")
-    message = f"Best viewed from {location.label} at {formatted_time}."
-    if moment.weather_description is not None:
-        message += f" Expected sky: {moment.weather_description.lower()}."
     return ViewingRecommendation(
         name=display_name,
         type=type_label,
@@ -165,6 +243,10 @@ def recommend_viewing_time(
         sun_altitude_degrees=moment.sun_altitude_degrees,
         cloud_cover_pct=moment.cloud_cover_pct,
         weather_description=moment.weather_description,
+        equipment=moment.equipment,
+        best_time=best.time,
+        best_altitude_degrees=best.altitude_degrees,
+        best_azimuth_degrees=best.azimuth_degrees,
         search_window_days=visibility.DEFAULT_SEARCH_WINDOW_DAYS,
-        message=message,
+        message=_build_message(name.strip().lower(), location, moments),
     )

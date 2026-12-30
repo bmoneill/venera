@@ -3,7 +3,8 @@ position (RA/Dec, altitude/azimuth, and distance) as seen from a
 user-supplied observer location.
 """
 
-from typing import Optional, cast
+import math
+from typing import Any, Optional, cast
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel
@@ -12,26 +13,12 @@ from skyfield.api import Star, wgs84
 from . import astronomy, compass, geodata, magnitudes, moons, openmeteo
 from .geodata import ResolvedLocation
 from .location import resolve_location
-
-# ---------------------------------------------------------------------------
-# "Is it visible right now?" thresholds
-# ---------------------------------------------------------------------------
-
-#: Minimum altitude (degrees) above the horizon for an object to be
-#: considered currently visible.
-MIN_VISIBLE_ALTITUDE_DEGREES: float = 10.0
-
-#: Sun altitude (degrees) at or below which the sky is considered dark
-#: enough for naked-eye viewing (roughly civil twilight).
-MAX_SUN_ALTITUDE_FOR_VISIBILITY_DEGREES: float = -6.0
-
-#: Maximum current cloud cover (percentage) for the sky to be
-#: considered clear enough for naked-eye viewing.
-CLOUD_COVER_VISIBILITY_THRESHOLD_PERCENT: float = 50.0
-
-#: Faintest apparent magnitude generally visible to the naked eye under
-#: a clear, dark sky away from significant light pollution.
-NAKED_EYE_LIMITING_MAGNITUDE: float = 6.0
+from .visibility_rules import (
+    Equipment,
+    clear_view_mask,
+    cloud_cover_mask,
+    required_equipment,
+)
 
 # ---------------------------------------------------------------------------
 # Solar-system bodies available in de421.bsp, keyed by lowercase display name.
@@ -142,7 +129,11 @@ NAMED_STARS: dict[str, tuple[float, float, float]] = {
 
 
 class SearchResult(BaseModel):
-    """Position of a matched celestial object as seen from a given location."""
+    """Position of a matched celestial object as seen from a given location.
+
+    ``visible`` means visible to the naked eye. It is always false for
+    objects that need the ``equipment`` ``"binoculars"`` or ``"telescope"``.
+    """
 
     name: str
     type: str
@@ -156,6 +147,7 @@ class SearchResult(BaseModel):
     sun_altitude_degrees: float
     cloud_cover_pct: Optional[float] = None
     visible: bool
+    equipment: Optional[Equipment] = None
     moon_separation_degrees: Optional[float] = None
     moon_direction: Optional[str] = None
 
@@ -196,8 +188,8 @@ def _current_cloud_cover_pct(location: ResolvedLocation) -> Optional[float]:
         return None
 
 
-def _sun_altitude_degrees(observer, t) -> float:
-    """Compute the Sun's current altitude for an observer.
+def _sun_altaz_degrees(observer: Any, t: Any) -> tuple[float, float]:
+    """Compute the Sun's current altitude and azimuth for an observer.
 
     Args:
         observer: A Skyfield topocentric observer (Earth plus a
@@ -205,11 +197,11 @@ def _sun_altitude_degrees(observer, t) -> float:
         t: The Skyfield time at which to compute the Sun's position.
 
     Returns:
-        The Sun's altitude above the horizon, in degrees.
+        A tuple of ``(altitude_degrees, azimuth_degrees)`` for the Sun.
     """
     sun_apparent = observer.at(t).observe(astronomy.eph["sun"]).apparent()
-    sun_alt, _sun_az, _sun_distance = sun_apparent.altaz()
-    return round(cast(float, sun_alt.degrees), 2)
+    sun_alt, sun_az, _sun_distance = sun_apparent.altaz()
+    return cast(float, sun_alt.degrees), cast(float, sun_az.degrees)
 
 
 def _moon_radec(observer, t) -> tuple[float, float]:
@@ -260,41 +252,36 @@ def _moon_relative_position(
 
 
 def _is_currently_visible(
-    object_altitude_degrees: float,
-    sun_altitude_degrees: float,
+    key: str,
+    altaz_degrees: tuple[float, float],
+    sun_altaz_degrees: tuple[float, float],
     cloud_cover_pct: Optional[float],
-    apparent_magnitude: float,
+    magnitude: float,
 ) -> bool:
-    """Decide whether an object is visible right now, in plain terms.
+    """Decide whether an object is visible to the naked eye right now.
 
-    An object counts as visible when it is comfortably above the
-    horizon, the sky is dark enough, the sky is clear enough (when
-    cloud-cover data is available), and the object itself is bright
-    enough for the naked eye. Sample times with no cloud-cover data
-    (see :func:`_current_cloud_cover_pct`) are treated as acceptable on
-    that count, since there's simply no data to judge them by.
+    The object must be in clear view, by the rules that When to View also
+    uses (see :mod:`backend.visibility_rules`), and must not need any
+    equipment. A missing cloud cover (see
+    :func:`_current_cloud_cover_pct`) is treated as acceptable, since
+    there's simply no data to judge it by.
 
     Args:
-        object_altitude_degrees: The object's altitude above the
-            horizon, in degrees.
-        sun_altitude_degrees: The Sun's current altitude, in degrees.
+        key: Lowercase name of the object.
+        altaz_degrees: The object's altitude and azimuth, in degrees.
+        sun_altaz_degrees: The Sun's altitude and azimuth, in degrees.
         cloud_cover_pct: The current cloud cover percentage, or
             ``None`` if unavailable.
-        apparent_magnitude: The object's current apparent magnitude.
+        magnitude: The object's current apparent magnitude.
 
     Returns:
         ``True`` if the object satisfies every visibility condition.
     """
-    cloud_cover_ok = (
-        cloud_cover_pct is None
-        or cloud_cover_pct < CLOUD_COVER_VISIBILITY_THRESHOLD_PERCENT
-    )
-    return (
-        object_altitude_degrees >= MIN_VISIBLE_ALTITUDE_DEGREES
-        and sun_altitude_degrees <= MAX_SUN_ALTITUDE_FOR_VISIBILITY_DEGREES
-        and cloud_cover_ok
-        and apparent_magnitude <= NAKED_EYE_LIMITING_MAGNITUDE
-    )
+    in_clear_view = clear_view_mask(
+        key, altaz_degrees, sun_altaz_degrees, magnitude
+    ) & cloud_cover_mask(math.nan if cloud_cover_pct is None else cloud_cover_pct)
+    equipment = required_equipment(key, magnitude)
+    return bool(in_clear_view) and equipment in (None, "naked_eye")
 
 
 def _search_solar_system(key: str, location: ResolvedLocation) -> SearchResult:
@@ -322,7 +309,10 @@ def _search_solar_system(key: str, location: ResolvedLocation) -> SearchResult:
 
     ra_hours = cast(float, ra.hours)
     dec_degrees = cast(float, dec.degrees)
-    altitude_degrees = round(cast(float, alt.degrees), 2)
+    altaz_degrees = cast(float, alt.degrees), cast(float, az.degrees)
+    magnitude = float(
+        magnitudes.apparent_magnitude(key, apparent, astronomy.eph["sun"])
+    )
 
     moon_separation_degrees: Optional[float] = None
     moon_direction: Optional[str] = None
@@ -330,27 +320,17 @@ def _search_solar_system(key: str, location: ResolvedLocation) -> SearchResult:
     if key == "sun":
         # The Sun's own altitude *is* the relevant "sun altitude", and
         # its position relative to the Moon isn't meaningful to report.
-        sun_altitude_degrees = altitude_degrees
-        apparent_magnitude = magnitudes.sun_magnitude(cast(float, distance.au))
-    elif key == "moon":
-        sun_altitude_degrees = _sun_altitude_degrees(observer, t)
-        phase_angle_degrees = cast(
-            float, apparent.phase_angle(astronomy.eph["sun"]).degrees
-        )
-        apparent_magnitude = magnitudes.moon_magnitude(phase_angle_degrees)
+        sun_altaz_degrees = altaz_degrees
     else:
-        sun_altitude_degrees = _sun_altitude_degrees(observer, t)
-        apparent_magnitude = magnitudes.planet_magnitude(apparent)
-        if apparent_magnitude is None:
-            apparent_magnitude = magnitudes.STATIC_MAGNITUDES.get(key, 0.0)
+        sun_altaz_degrees = _sun_altaz_degrees(observer, t)
+    if key not in ("sun", "moon"):
         moon_separation_degrees, moon_direction = _moon_relative_position(
             observer, t, ra_hours, dec_degrees
         )
 
-    apparent_magnitude = round(apparent_magnitude, 2)
     cloud_cover_pct = _current_cloud_cover_pct(location)
     visible = _is_currently_visible(
-        altitude_degrees, sun_altitude_degrees, cloud_cover_pct, apparent_magnitude
+        key, altaz_degrees, sun_altaz_degrees, cloud_cover_pct, magnitude
     )
 
     return SearchResult(
@@ -358,14 +338,15 @@ def _search_solar_system(key: str, location: ResolvedLocation) -> SearchResult:
         type=body_type,
         ra_hours=round(ra_hours, 4),
         dec_degrees=round(dec_degrees, 4),
-        altitude_degrees=altitude_degrees,
-        azimuth_degrees=round(cast(float, az.degrees), 2),
+        altitude_degrees=round(altaz_degrees[0], 2),
+        azimuth_degrees=round(altaz_degrees[1], 2),
         distance_km=round(cast(float, distance.km), 0),
         location=location.label,
-        apparent_magnitude=apparent_magnitude,
-        sun_altitude_degrees=sun_altitude_degrees,
+        apparent_magnitude=round(magnitude, 2),
+        sun_altitude_degrees=round(sun_altaz_degrees[0], 2),
         cloud_cover_pct=cloud_cover_pct,
         visible=visible,
+        equipment=required_equipment(key, magnitude),
         moon_separation_degrees=moon_separation_degrees,
         moon_direction=moon_direction,
     )
@@ -396,14 +377,12 @@ def _search_named_star(key: str, location: ResolvedLocation) -> SearchResult:
 
     ra_hours_result = cast(float, ra.hours)
     dec_degrees_result = cast(float, dec.degrees)
-    altitude_degrees = round(cast(float, alt.degrees), 2)
-    sun_altitude_degrees = _sun_altitude_degrees(observer, t)
-    apparent_magnitude = round(
-        magnitudes.NAMED_STAR_MAGNITUDES.get(key, NAKED_EYE_LIMITING_MAGNITUDE), 2
-    )
+    altaz_degrees = cast(float, alt.degrees), cast(float, az.degrees)
+    sun_altaz_degrees = _sun_altaz_degrees(observer, t)
+    magnitude = magnitudes.NAMED_STAR_MAGNITUDES[key]
     cloud_cover_pct = _current_cloud_cover_pct(location)
     visible = _is_currently_visible(
-        altitude_degrees, sun_altitude_degrees, cloud_cover_pct, apparent_magnitude
+        key, altaz_degrees, sun_altaz_degrees, cloud_cover_pct, magnitude
     )
     moon_separation_degrees, moon_direction = _moon_relative_position(
         observer, t, ra_hours_result, dec_degrees_result
@@ -414,14 +393,15 @@ def _search_named_star(key: str, location: ResolvedLocation) -> SearchResult:
         type="Star",
         ra_hours=round(ra_hours_result, 4),
         dec_degrees=round(dec_degrees_result, 4),
-        altitude_degrees=altitude_degrees,
-        azimuth_degrees=round(cast(float, az.degrees), 2),
+        altitude_degrees=round(altaz_degrees[0], 2),
+        azimuth_degrees=round(altaz_degrees[1], 2),
         distance_km=round(geodata.light_years_to_km(distance_ly), 0),
         location=location.label,
-        apparent_magnitude=apparent_magnitude,
-        sun_altitude_degrees=sun_altitude_degrees,
+        apparent_magnitude=round(magnitude, 2),
+        sun_altitude_degrees=round(sun_altaz_degrees[0], 2),
         cloud_cover_pct=cloud_cover_pct,
         visible=visible,
+        equipment=required_equipment(key, magnitude),
         moon_separation_degrees=moon_separation_degrees,
         moon_direction=moon_direction,
     )
@@ -451,14 +431,12 @@ def _search_moon(key: str, location: ResolvedLocation) -> SearchResult:
 
     ra_hours = cast(float, ra.hours)
     dec_degrees = cast(float, dec.degrees)
-    altitude_degrees = round(cast(float, alt.degrees), 2)
-    sun_altitude_degrees = _sun_altitude_degrees(observer, t)
-    apparent_magnitude = round(
-        magnitudes.STATIC_MAGNITUDES.get(key, NAKED_EYE_LIMITING_MAGNITUDE), 2
-    )
+    altaz_degrees = cast(float, alt.degrees), cast(float, az.degrees)
+    sun_altaz_degrees = _sun_altaz_degrees(observer, t)
+    magnitude = magnitudes.STATIC_MAGNITUDES[key]
     cloud_cover_pct = _current_cloud_cover_pct(location)
     visible = _is_currently_visible(
-        altitude_degrees, sun_altitude_degrees, cloud_cover_pct, apparent_magnitude
+        key, altaz_degrees, sun_altaz_degrees, cloud_cover_pct, magnitude
     )
     moon_separation_degrees, moon_direction = _moon_relative_position(
         observer, t, ra_hours, dec_degrees
@@ -469,14 +447,15 @@ def _search_moon(key: str, location: ResolvedLocation) -> SearchResult:
         type="Natural Satellite",
         ra_hours=round(ra_hours, 4),
         dec_degrees=round(dec_degrees, 4),
-        altitude_degrees=altitude_degrees,
-        azimuth_degrees=round(cast(float, az.degrees), 2),
+        altitude_degrees=round(altaz_degrees[0], 2),
+        azimuth_degrees=round(altaz_degrees[1], 2),
         distance_km=round(cast(float, distance.km), 0),
         location=location.label,
-        apparent_magnitude=apparent_magnitude,
-        sun_altitude_degrees=sun_altitude_degrees,
+        apparent_magnitude=round(magnitude, 2),
+        sun_altitude_degrees=round(sun_altaz_degrees[0], 2),
         cloud_cover_pct=cloud_cover_pct,
         visible=visible,
+        equipment=required_equipment(key, magnitude),
         moon_separation_degrees=moon_separation_degrees,
         moon_direction=moon_direction,
     )
@@ -563,13 +542,9 @@ def search_object(
     return an approximate current position (see :mod:`backend.moons`).
 
     The response also reports whether the object is currently visible
-    to the naked eye -- comfortably above the horizon, in a sufficiently
-    dark and clear sky, and bright enough (see
-    :data:`MIN_VISIBLE_ALTITUDE_DEGREES`,
-    :data:`MAX_SUN_ALTITUDE_FOR_VISIBILITY_DEGREES`,
-    :data:`CLOUD_COVER_VISIBILITY_THRESHOLD_PERCENT`, and
-    :data:`NAKED_EYE_LIMITING_MAGNITUDE`) -- along with the object's
-    angular separation and compass direction relative to the Moon.
+    to the naked eye (see :mod:`backend.visibility_rules`) and what
+    equipment is needed to see it, along with the object's angular
+    separation and compass direction relative to the Moon.
 
     Args:
         name: Case-insensitive object name (e.g. ``"Sirius"``, ``"Mars"``).
@@ -580,9 +555,9 @@ def search_object(
 
     Returns:
         A :class:`SearchResult` containing name, type, RA, Dec, altitude,
-        azimuth, distance, apparent magnitude, current visibility, and
-        the object's position relative to the Moon, along with the
-        resolved location label.
+        azimuth, distance, apparent magnitude, current visibility,
+        equipment, and the object's position relative to the Moon, along
+        with the resolved location label.
 
     Raises:
         HTTPException: 400/404/409 if ``coordinates`` cannot be resolved,
