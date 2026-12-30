@@ -84,6 +84,21 @@ class TestFetchCurrentWeather:
         assert result.is_day is False
         assert result.description == "Mainly clear"
 
+    @pytest.mark.parametrize(
+        "missing", sorted(CURRENT_PAYLOAD["current"].keys() - {"time"})
+    )
+    def test_one_missing_value_keeps_the_others(self, monkeypatch, missing):
+        """A null in one field must not cost the caller the rest."""
+        current = {**CURRENT_PAYLOAD["current"], missing: None}
+        monkeypatch.setattr(
+            openmeteo.httpx,
+            "get",
+            MagicMock(return_value=_fake_response({"current": current})),
+        )
+        result = openmeteo.fetch_current_weather(48.8566, 2.3522)
+        assert list(vars(result).values()).count(None) == 1
+        assert result.description in ("Mainly clear", "Unknown")
+
     def test_raises_on_transport_error(self, monkeypatch):
         monkeypatch.setattr(
             openmeteo.httpx,
