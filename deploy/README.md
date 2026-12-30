@@ -30,6 +30,28 @@ IMAGE_TAG=latest docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
+## Logs
+
+[`PRIVACY.md`](../PRIVACY.md) promises that locations are not logged and that
+access logs with IP addresses are kept for no more than 30 days. Only the
+host's nginx logs client addresses. The containers log neither addresses nor
+query strings; their logs are limited by size in `docker-compose.prod.yml`,
+because Docker cannot delete them by age.
+
+nginx quotes whole requests, including locations, in its error messages, so
+both nginx configs only log errors of the level `emerg`. Look for the status
+in the access log instead. The `frontend` container also logs the status it
+got from the backend:
+
+```shell
+docker compose -f docker-compose.prod.yml logs frontend
+```
+
+To see full nginx errors while debugging, lower the level of `error_log` for a
+short time and delete the log afterwards.
+
+The 30 days for the host's logs are up to `logrotate`; see step 6 below.
+
 ## Importing the GeoNames gazetteer
 
 By default the deployed backend only has the small bundled
@@ -111,7 +133,24 @@ prepared once:
      that it reloads nginx after renewing (certbot's nginx plugin does
      this automatically; if you use a different method, add a
      `--deploy-hook "systemctl reload nginx"` to your renewal config).
-6. **Lock down the firewall.** Using `ufw` (or equivalent), allow only:
+6. **Limit how long nginx logs are kept.** Debian and Ubuntu install
+   `/etc/logrotate.d/nginx` together with nginx. Make sure that its entry for
+   `/var/log/nginx/*.log` contains these lines:
+   ```
+   daily
+   rotate 14
+   ifempty
+   ```
+   This keeps logs for about 15 days. Replace `notifempty` if it is there:
+   with it, old logs stay as long as there are no new requests. Change the
+   existing file instead of adding another one, because `logrotate` rejects a
+   log that is listed twice. Then check the result, and that the timer is
+   active:
+   ```shell
+   sudo logrotate --debug /etc/logrotate.d/nginx
+   systemctl list-timers logrotate.timer
+   ```
+7. **Lock down the firewall.** Using `ufw` (or equivalent), allow only:
    - SSH (22 by default -- ideally key-only auth; consider moving it to a
      non-default port and/or installing `fail2ban`)
    - HTTP (80) and HTTPS (443), for nginx/certbot
@@ -122,7 +161,7 @@ prepared once:
    neither is reachable from outside the host. nginx is the only intended
    ingress point (see the network/port layout in `docker-compose.prod.yml`).
 
-7. **Generate a dedicated deploy SSH keypair.** Generate an SSH keypair
+8. **Generate a dedicated deploy SSH keypair.** Generate an SSH keypair
    specifically for GitHub Actions deploys (do not reuse a personal key):
    ```shell
    ssh-keygen -t ed25519 -f venera_deploy_key -C "github-actions-deploy"
@@ -130,7 +169,7 @@ prepared once:
    Append the public key to the deploy user's `~/.ssh/authorized_keys` on
    the VPS. Store the private key as the `DEPLOY_SSH_KEY` GitHub Actions
    secret, along with `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_PORT`.
-8. **Pin the VPS host key.** Without this, the deploy workflow connects to
+9. **Pin the VPS host key.** Without this, the deploy workflow connects to
    whatever server answers at `DEPLOY_HOST` without checking its identity.
    Print the host key's fingerprint on the VPS:
    ```shell
@@ -140,7 +179,7 @@ prepared once:
    Actions secret. Use the ECDSA key if the VPS has one, because the deploy
    actions choose it over Ed25519. If the host key ever changes, deploys fail
    until the secret is updated.
-9. **Keep the GHCR packages public.** The VPS pulls the images without
-   logging in, so no registry credentials are stored on it. If the packages
-   are ever made private, the VPS will need its own `docker login ghcr.io`
-   with a token scoped to only `read:packages`.
+10. **Keep the GHCR packages public.** The VPS pulls the images without
+    logging in, so no registry credentials are stored on it. If the packages
+    are ever made private, the VPS will need its own `docker login ghcr.io`
+    with a token scoped to only `read:packages`.
