@@ -23,7 +23,8 @@ COPY nginx-hardening.conf /etc/nginx/conf.d/00-hardening.conf
 EXPOSE 3000
 
 # wget is provided by busybox in the alpine base image.
+# "localhost" can mean ::1 there, but nginx listens on IPv4 only.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --quiet --spider http://localhost:3000/ || exit 1
+    CMD wget --quiet --spider http://127.0.0.1:3000/ || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]
