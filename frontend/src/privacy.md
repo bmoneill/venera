@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective Date: August 18, 2026**
+**Effective Date: December 30, 2026**
 
 Venera ("Venera," "the Service," "we," "us," or "our") is a web application for
 planning stargazing and astrophotography sessions using astronomical, weather,
