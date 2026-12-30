@@ -23,11 +23,13 @@ from backend.tests import network_guard
 # mkdtemp creates a directory only this user can access, so no one else can
 # create the database file first.
 _TEST_DB = os.path.join(tempfile.mkdtemp(), "venera-test.db")
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TEST_DB}")
+# These replace any values set in the shell. Otherwise the tests would write to
+# whatever database DATABASE_URL points at.
+os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB}"
 # Point the Skyfield loader at an empty throwaway directory, so that tests do
 # not depend on whether the ephemeris is present. The refused download leaves
 # astronomy.eph/ts as None.
-os.environ.setdefault("EPHEMERIS_DIR", tempfile.mkdtemp())
+os.environ["EPHEMERIS_DIR"] = tempfile.mkdtemp()
 # Importing backend.astronomy already tries to load the ephemeris.
 network_guard.install()
 # ────────────────────────────────────────────────────────────────────────────

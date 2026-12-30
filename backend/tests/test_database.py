@@ -1,5 +1,8 @@
 """Tests for the default data location and the database configuration."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,3 +41,18 @@ def test_database_errors_do_not_quote_parameters() -> None:
         with pytest.raises(OperationalError) as excinfo:
             connection.execute(text("SELECT :place FROM missing"), {"place": "Lodz"})
     assert "Lodz" not in str(excinfo.value)
+
+
+def test_tests_ignore_the_database_of_the_shell(tmp_path: Path) -> None:
+    """Running the tests must never write to a configured database."""
+    root = Path(backend.__file__).resolve().parent.parent
+    configured = tmp_path / "real.db"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "backend/tests/test_cors.py"],
+        cwd=root,
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{configured}"},
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    assert not configured.exists()
