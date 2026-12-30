@@ -1,207 +1,59 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
+import { fetchViewingRecommendation } from './api'
+import { equipmentLabel } from './equipment'
+import EventTime from './EventTime'
+import LocationField from './LocationField'
+import ObjectField from './ObjectField'
 import {
-    suggestObjects,
-    suggestMunicipalities,
-    fetchViewingRecommendation,
-} from './api'
+    EMPTY_LOCATION,
+    locationQuery,
+    placeName,
+    withPlaceName,
+} from './observerLocation'
+import WeatherCredit from './WeatherCredit'
 import './ViewRecPage.css'
 
-const DEBOUNCE_MS = 200
-const MIN_QUERY_LENGTH = 1
-const MIN_MUNICIPALITY_QUERY_LENGTH = 3
+/** Describe a recommendation. The times are shown separately, below it. */
+function describe(result) {
+    if (!result.visible) return result.message
+    const sky = result.weather_description
+        ? ` Expected sky: ${result.weather_description.toLowerCase()}.`
+        : ''
+    return `Next in clear view from ${result.location} at the time below.${sky}`
+}
 
 /**
  * ViewRecPage lets users find the soonest time a celestial
- * object will be in clear view from their municipality. Both the object
- * name field and the municipality field offer text-completion
- * suggestions -- the former sourced from the celestial object catalog,
- * the latter from the municipality gazetteer -- as the user types.
+ * object will be in clear view from their location, and the moment it
+ * stands highest if the API reports one.
  */
 export default function ViewRecPage() {
     const [objectName, setObjectName] = useState('')
-    const [suggestions, setSuggestions] = useState([])
-    const [showSuggestions, setShowSuggestions] = useState(false)
-    const [highlightedIndex, setHighlightedIndex] = useState(-1)
-    const [municipalityQuery, setMunicipalityQuery] = useState('')
-    const [municipalitySuggestions, setMunicipalitySuggestions] = useState([])
-    const [showMunicipalitySuggestions, setShowMunicipalitySuggestions] =
-        useState(false)
-    const [municipalityHighlightedIndex, setMunicipalityHighlightedIndex] =
-        useState(-1)
+    const [location, setLocation] = useState(EMPTY_LOCATION)
     const [result, setResult] = useState(null)
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState(null)
 
-    const debounceRef = useRef(null)
-    const containerRef = useRef(null)
-    const municipalityDebounceRef = useRef(null)
-    const municipalityContainerRef = useRef(null)
-
-    useEffect(() => {
-        function handleClickOutside(event) {
-            if (
-                containerRef.current &&
-                !containerRef.current.contains(event.target)
-            ) {
-                setShowSuggestions(false)
-            }
-            if (
-                municipalityContainerRef.current &&
-                !municipalityContainerRef.current.contains(event.target)
-            ) {
-                setShowMunicipalitySuggestions(false)
-            }
-        }
-        document.addEventListener('mousedown', handleClickOutside)
-        return () =>
-            document.removeEventListener('mousedown', handleClickOutside)
-    }, [])
-
-    useEffect(() => {
-        return () => {
-            if (debounceRef.current) clearTimeout(debounceRef.current)
-            if (municipalityDebounceRef.current)
-                clearTimeout(municipalityDebounceRef.current)
-        }
-    }, [])
-
-    function handleObjectNameChange(event) {
-        const value = event.target.value
-        setObjectName(value)
-        setHighlightedIndex(-1)
-
-        if (debounceRef.current) clearTimeout(debounceRef.current)
-
-        const trimmed = value.trim()
-        if (trimmed.length < MIN_QUERY_LENGTH) {
-            setSuggestions([])
-            setShowSuggestions(false)
-            return
-        }
-
-        debounceRef.current = setTimeout(async () => {
-            try {
-                const matches = await suggestObjects(trimmed)
-                setSuggestions(matches)
-                setShowSuggestions(matches.length > 0)
-            } catch {
-                setSuggestions([])
-                setShowSuggestions(false)
-            }
-        }, DEBOUNCE_MS)
-    }
-
-    function selectSuggestion(suggestion) {
-        setObjectName(suggestion.name)
-        setSuggestions([])
-        setShowSuggestions(false)
-        setHighlightedIndex(-1)
-    }
-
-    function handleKeyDown(event) {
-        if (!showSuggestions || suggestions.length === 0) return
-
-        if (event.key === 'ArrowDown') {
-            event.preventDefault()
-            setHighlightedIndex((i) => (i + 1) % suggestions.length)
-        } else if (event.key === 'ArrowUp') {
-            event.preventDefault()
-            setHighlightedIndex(
-                (i) => (i - 1 + suggestions.length) % suggestions.length
-            )
-        } else if (event.key === 'Enter') {
-            if (highlightedIndex >= 0) {
-                event.preventDefault()
-                selectSuggestion(suggestions[highlightedIndex])
-            }
-        } else if (event.key === 'Escape') {
-            setShowSuggestions(false)
-        }
-    }
-
-    function handleMunicipalityChange(event) {
-        const value = event.target.value
-        setMunicipalityQuery(value)
-        setMunicipalityHighlightedIndex(-1)
-
-        if (municipalityDebounceRef.current)
-            clearTimeout(municipalityDebounceRef.current)
-
-        const trimmed = value.trim()
-        if (trimmed.length < MIN_MUNICIPALITY_QUERY_LENGTH) {
-            setMunicipalitySuggestions([])
-            setShowMunicipalitySuggestions(false)
-            return
-        }
-
-        municipalityDebounceRef.current = setTimeout(async () => {
-            try {
-                const matches = await suggestMunicipalities(trimmed)
-                setMunicipalitySuggestions(matches)
-                setShowMunicipalitySuggestions(matches.length > 0)
-            } catch {
-                setMunicipalitySuggestions([])
-                setShowMunicipalitySuggestions(false)
-            }
-        }, DEBOUNCE_MS)
-    }
-
-    function selectMunicipalitySuggestion(suggestion) {
-        setMunicipalityQuery(suggestion.label)
-        setMunicipalitySuggestions([])
-        setShowMunicipalitySuggestions(false)
-        setMunicipalityHighlightedIndex(-1)
-    }
-
-    function handleMunicipalityKeyDown(event) {
-        if (
-            !showMunicipalitySuggestions ||
-            municipalitySuggestions.length === 0
-        )
-            return
-
-        if (event.key === 'ArrowDown') {
-            event.preventDefault()
-            setMunicipalityHighlightedIndex(
-                (i) => (i + 1) % municipalitySuggestions.length
-            )
-        } else if (event.key === 'ArrowUp') {
-            event.preventDefault()
-            setMunicipalityHighlightedIndex(
-                (i) =>
-                    (i - 1 + municipalitySuggestions.length) %
-                    municipalitySuggestions.length
-            )
-        } else if (event.key === 'Enter') {
-            if (municipalityHighlightedIndex >= 0) {
-                event.preventDefault()
-                selectMunicipalitySuggestion(
-                    municipalitySuggestions[municipalityHighlightedIndex]
-                )
-            }
-        } else if (event.key === 'Escape') {
-            setShowMunicipalitySuggestions(false)
-        }
-    }
-
     async function handleSubmit(event) {
         event.preventDefault()
         const trimmedName = objectName.trim()
-        const trimmedMunicipality = municipalityQuery.trim()
-        if (!trimmedName || !trimmedMunicipality) return
+        const coordinates = locationQuery(location)
+        if (!trimmedName || !coordinates) return
 
         setLoading(true)
         setError(null)
         setResult(null)
-        setShowSuggestions(false)
-        setShowMunicipalitySuggestions(false)
 
         try {
             const data = await fetchViewingRecommendation(
                 trimmedName,
-                trimmedMunicipality
+                coordinates
             )
-            setResult(data)
+            setResult({
+                ...data,
+                location: placeName(location, data.location),
+                message: withPlaceName(data.message, location, data.location),
+            })
         } catch (err) {
             setError(err.message)
         } finally {
@@ -212,113 +64,13 @@ export default function ViewRecPage() {
     return (
         <div className="viewrec-container">
             <form className="viewrec-form" onSubmit={handleSubmit}>
-                <div className="object-field" ref={containerRef}>
-                    <input
-                        className="search-input"
-                        type="text"
-                        placeholder="e.g. Mars, Sirius, Moon…"
-                        value={objectName}
-                        onChange={handleObjectNameChange}
-                        onKeyDown={handleKeyDown}
-                        onFocus={() =>
-                            suggestions.length > 0 && setShowSuggestions(true)
-                        }
-                        aria-label="Celestial object name"
-                        role="combobox"
-                        aria-expanded={showSuggestions}
-                        aria-autocomplete="list"
-                        autoComplete="off"
-                        autoFocus
-                    />
-                    {showSuggestions && (
-                        <ul className="suggestions-list" role="listbox">
-                            {suggestions.map((suggestion, index) => (
-                                <li
-                                    key={`${suggestion.name}-${index}`}
-                                    role="option"
-                                    aria-selected={index === highlightedIndex}
-                                    className={
-                                        'suggestion-item' +
-                                        (index === highlightedIndex
-                                            ? ' highlighted'
-                                            : '')
-                                    }
-                                    onMouseDown={() =>
-                                        selectSuggestion(suggestion)
-                                    }
-                                    onMouseEnter={() =>
-                                        setHighlightedIndex(index)
-                                    }
-                                >
-                                    <span className="suggestion-name">
-                                        {suggestion.name}
-                                    </span>
-                                    <span className="suggestion-type">
-                                        {suggestion.type}
-                                    </span>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                </div>
-
-                <div
-                    className="municipality-field"
-                    ref={municipalityContainerRef}
-                >
-                    <input
-                        className="search-input"
-                        type="text"
-                        placeholder="Your municipality — e.g. Paris, France"
-                        value={municipalityQuery}
-                        onChange={handleMunicipalityChange}
-                        onKeyDown={handleMunicipalityKeyDown}
-                        onFocus={() =>
-                            municipalitySuggestions.length > 0 &&
-                            setShowMunicipalitySuggestions(true)
-                        }
-                        aria-label="Municipality"
-                        role="combobox"
-                        aria-expanded={showMunicipalitySuggestions}
-                        aria-autocomplete="list"
-                        autoComplete="off"
-                    />
-                    {showMunicipalitySuggestions && (
-                        <ul className="suggestions-list" role="listbox">
-                            {municipalitySuggestions.map(
-                                (suggestion, index) => (
-                                    <li
-                                        key={`${suggestion.label}-${index}`}
-                                        role="option"
-                                        aria-selected={
-                                            index ===
-                                            municipalityHighlightedIndex
-                                        }
-                                        className={
-                                            'suggestion-item' +
-                                            (index ===
-                                            municipalityHighlightedIndex
-                                                ? ' highlighted'
-                                                : '')
-                                        }
-                                        onMouseDown={() =>
-                                            selectMunicipalitySuggestion(
-                                                suggestion
-                                            )
-                                        }
-                                        onMouseEnter={() =>
-                                            setMunicipalityHighlightedIndex(
-                                                index
-                                            )
-                                        }
-                                    >
-                                        {suggestion.label}
-                                    </li>
-                                )
-                            )}
-                        </ul>
-                    )}
-                </div>
+                <ObjectField
+                    placeholder="e.g. Mars, Sirius, Moon…"
+                    value={objectName}
+                    onChange={setObjectName}
+                    autoFocus
+                />
+                <LocationField value={location} onChange={setLocation} />
 
                 <button
                     className="search-btn"
@@ -326,10 +78,10 @@ export default function ViewRecPage() {
                     disabled={
                         loading ||
                         !objectName.trim() ||
-                        !municipalityQuery.trim()
+                        !locationQuery(location)
                     }
                 >
-                    {loading ? '…' : 'Find best time'}
+                    {loading ? '…' : 'Find viewing time'}
                 </button>
             </form>
 
@@ -369,19 +121,19 @@ export default function ViewRecPage() {
                         </div>
                     </div>
 
-                    <p className="viewrec-message">{result.message}</p>
+                    <p className="viewrec-message">{describe(result)}</p>
 
                     {result.visible && (
                         <div className="data-grid">
-                            <div className="data-cell">
+                            <div className="data-cell viewrec-time-cell">
                                 <span className="data-icon" aria-hidden="true">
                                     🕐
                                 </span>
                                 <span className="data-label">
-                                    Best Time (UTC)
+                                    Next Viewing Time
                                 </span>
                                 <span className="data-value viewrec-time">
-                                    {new Date(result.time).toUTCString()}
+                                    <EventTime iso={result.time} />
                                 </span>
                             </div>
                             <div className="data-cell">
@@ -431,7 +183,57 @@ export default function ViewRecPage() {
                                     </span>
                                 </div>
                             )}
+                            {equipmentLabel(result.equipment) && (
+                                <div className="data-cell">
+                                    <span
+                                        className="data-icon"
+                                        aria-hidden="true"
+                                    >
+                                        🔭
+                                    </span>
+                                    <span className="data-label">
+                                        Equipment
+                                    </span>
+                                    <span className="data-value">
+                                        {equipmentLabel(result.equipment)}
+                                    </span>
+                                </div>
+                            )}
+                            {result.best_time != null && (
+                                <div className="data-cell viewrec-time-cell">
+                                    <span
+                                        className="data-icon"
+                                        aria-hidden="true"
+                                    >
+                                        ✦
+                                    </span>
+                                    <span className="data-label">
+                                        Best Time (Highest in the Sky)
+                                    </span>
+                                    <span className="data-value viewrec-time">
+                                        <EventTime iso={result.best_time} />
+                                    </span>
+                                    {result.best_altitude_degrees != null &&
+                                        result.best_azimuth_degrees != null && (
+                                            <span className="viewrec-best-altaz">
+                                                Altitude{' '}
+                                                {result.best_altitude_degrees.toFixed(
+                                                    2
+                                                )}
+                                                ° · Azimuth{' '}
+                                                {result.best_azimuth_degrees.toFixed(
+                                                    2
+                                                )}
+                                                °
+                                            </span>
+                                        )}
+                                </div>
+                            )}
                         </div>
+                    )}
+                    {/* A "not visible" answer also takes clouds into account. */}
+                    {(!result.visible || result.cloud_cover_pct != null) && (
+                        <WeatherCredit />
                     )}
                 </div>
             )}

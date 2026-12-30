@@ -1,0 +1,27 @@
+/* ── Moon page ─────────────────────────────────────────────── */
+
+.moon-container {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.moon-container .state-card {
+    margin-top: 0;
+}
+
+.moon-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: flex-start;
+}
+
+/* ── Responsive ───────────────────────────────────────────── */
+@media (max-width: 600px) {
+    .moon-form {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}
