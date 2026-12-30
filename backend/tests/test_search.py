@@ -1,5 +1,6 @@
 """Tests for the /api/search endpoint."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,11 +17,11 @@ def _no_weather_by_default(monkeypatch):
     """By default, skip real network calls to the Open-Meteo service.
 
     Individual tests that care about cloud cover override
-    ``search.openmeteo.fetch_current_weather`` directly.
+    ``search.openmeteo.fetch_hourly_forecast`` directly.
     """
     monkeypatch.setattr(
         search.openmeteo,
-        "fetch_current_weather",
+        "fetch_hourly_forecast",
         MagicMock(
             side_effect=openmeteo.WeatherServiceError("network disabled in tests")
         ),
@@ -502,17 +503,31 @@ class TestCurrentCloudCoverPct:
     def _location(self):
         return ResolvedLocation(latitude=48.8566, longitude=2.3522, label="Paris")
 
-    def test_returns_cloud_cover_from_weather_service(self, monkeypatch):
-        weather = MagicMock(cloud_cover_pct=42.0)
+    @pytest.mark.parametrize("hour", [12, 23])
+    def test_returns_forecast_for_the_nearest_hour(self, monkeypatch, hour):
+        """Also works after 23:00, when the first forecast day has ended."""
+        now = datetime(2024, 6, 1, hour, 40, tzinfo=timezone.utc)
+        midnight = now.replace(hour=0, minute=0)
+
+        def fetch(_latitude, _longitude, days):
+            hours = range(24 * days)
+            return openmeteo.HourlyForecast(
+                times=[midnight + timedelta(hours=h) for h in hours],
+                cloud_cover_pct=[float(h) for h in hours],
+                weather_code=[0 for _ in hours],
+                precipitation_probability_pct=[0.0 for _ in hours],
+            )
+
+        monkeypatch.setattr(search.openmeteo, "fetch_hourly_forecast", fetch)
         monkeypatch.setattr(
-            search.openmeteo, "fetch_current_weather", MagicMock(return_value=weather)
+            search, "datetime", MagicMock(now=MagicMock(return_value=now))
         )
-        assert search._current_cloud_cover_pct(self._location()) == 42.0
+        assert search._current_cloud_cover_pct(self._location()) == hour + 1
 
     def test_returns_none_on_weather_service_error(self, monkeypatch):
         monkeypatch.setattr(
             search.openmeteo,
-            "fetch_current_weather",
+            "fetch_hourly_forecast",
             MagicMock(side_effect=openmeteo.WeatherServiceError("down")),
         )
         assert search._current_cloud_cover_pct(self._location()) is None

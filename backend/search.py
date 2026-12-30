@@ -4,6 +4,7 @@ user-supplied observer location.
 """
 
 import math
+from datetime import datetime, timezone
 from typing import Any, Optional, cast
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -19,6 +20,10 @@ from .visibility_rules import (
     cloud_cover_mask,
     required_equipment,
 )
+
+#: Days of cloud forecast to request. The first day ends at 23:00 UTC, so one
+#: day would leave the last hour before midnight without data.
+_CLOUD_FORECAST_DAYS: int = 2
 
 # ---------------------------------------------------------------------------
 # Solar-system bodies available in de421.bsp, keyed by lowercase display name.
@@ -165,27 +170,30 @@ class ObjectSuggestion(BaseModel):
 
 
 def _current_cloud_cover_pct(location: ResolvedLocation) -> Optional[float]:
-    """Best-effort fetch of the current cloud cover percentage for a location.
+    """Best-effort lookup of the cloud cover at a location right now.
 
-    Mirrors the best-effort pattern used elsewhere for weather
-    integration (e.g. :func:`backend.viewrec._fetch_weather_forecast`):
-    failures talking to the Open-Meteo API are swallowed here rather
-    than propagated, so a visibility check still degrades gracefully
-    without cloud data.
+    Uses the hourly forecast, like :mod:`backend.viewrec`. The current
+    conditions from Open-Meteo can differ from it, and then the two pages
+    would disagree about whether an object is visible.
+
+    Failures talking to the Open-Meteo API are swallowed here rather than
+    propagated, so a visibility check still degrades gracefully without
+    cloud data.
 
     Args:
         location: The observer's resolved location.
 
     Returns:
-        The current cloud cover percentage, or ``None`` if it could not
-        be retrieved.
+        The cloud cover percentage forecast for the nearest hour, or
+        ``None`` if it could not be retrieved.
     """
     try:
-        return openmeteo.fetch_current_weather(
-            location.latitude, location.longitude
-        ).cloud_cover_pct
+        forecast = openmeteo.fetch_hourly_forecast(
+            location.latitude, location.longitude, days=_CLOUD_FORECAST_DAYS
+        )
     except openmeteo.WeatherServiceError:
         return None
+    return forecast.cloud_cover_at(datetime.now(timezone.utc))
 
 
 def _sun_altaz_degrees(observer: Any, t: Any) -> tuple[float, float]:
