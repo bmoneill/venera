@@ -20,16 +20,16 @@ def resolve_location(coordinates: str) -> ResolvedLocation:
     Args:
         coordinates: Either raw ``"lat, lon"`` decimal coordinates, or a
             municipality name optionally qualified with a territory
-            and/or country (e.g. ``"Paris"``, ``"Paris, France"``, or
-            ``"Paris, Texas, United States"``).
+            and/or country (e.g. ``"Paris"``, ``"Paris, France"``,
+            ``"Paris, TX"``, or ``"Paris, Texas, United States"``).
 
     Returns:
         The resolved :class:`~backend.geodata.ResolvedLocation`.
 
     Raises:
         HTTPException: 400 if the coordinates are malformed or out of
-            range, 404 if no municipality matches, or 409 if the query is
-            ambiguous.
+            range, 404 if no municipality matches, or 409 if several match
+            and none is much larger than the others.
     """
     try:
         return geodata.resolve_coordinates(coordinates, geodata.get_gazetteer())
