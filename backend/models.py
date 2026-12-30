@@ -14,13 +14,16 @@ from .database import Base
 class Municipality(Base):
     """A single municipality location (name, territory, country, lat/long).
 
-    ``search_name`` is a lower-cased, ASCII-folded copy of ``name`` used
-    exclusively for fast, case/accent-insensitive lookups (see
+    ``search_name`` is a lower-cased, accent-folded spelling of ``name``
+    used exclusively for fast, case/accent-insensitive lookups (see
     :class:`backend.geodata.SqlMunicipalityGazetteer`); it is indexed so
-    that both exact-match and prefix (``LIKE 'prefix%'``) queries can use
+    that both exact-match and prefix (``>=``/``<`` range) queries can use
     the index instead of scanning the whole table, which matters once
     this table holds millions of rows (e.g. after importing the full
     GeoNames gazetteer -- see :mod:`backend.scripts.import_geonames`).
+    A place with several common spellings (e.g. "łodz" and "lodz" for
+    "Łódź") has one row for each, differing only in ``id`` and
+    ``search_name`` (see :func:`backend.spelling.search_keys`).
 
     ``population`` is used to rank autocomplete suggestions so that,
     e.g., "Paris, France" is suggested ahead of an obscure hamlet that

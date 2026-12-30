@@ -13,12 +13,19 @@ from . import geodata
 
 
 class MunicipalitySuggestion(BaseModel):
-    """A single municipality suggestion for text-completion."""
+    """A single municipality suggestion for text-completion.
+
+    Labels are not unique, so clients should send ``latitude`` and
+    ``longitude`` back as the ``coordinates`` parameter of other endpoints
+    once a suggestion is chosen.
+    """
 
     name: str
     territory: str
     country: str
     label: str
+    latitude: float
+    longitude: float
 
 
 # ---------------------------------------------------------------------------
@@ -42,13 +49,19 @@ def suggest_municipalities(
 
     Returns:
         Matching municipalities as :class:`MunicipalitySuggestion`
-        objects, sorted by name, territory, and country.
+        objects, most populous first. Ties are sorted by name, territory,
+        and country.
     """
     gazetteer = geodata.get_gazetteer()
     matches = gazetteer.suggest(query, limit=limit)
     return [
         MunicipalitySuggestion(
-            name=m.name, territory=m.territory, country=m.country, label=m.label
+            name=m.name,
+            territory=m.territory,
+            country=m.country,
+            label=m.label,
+            latitude=m.latitude,
+            longitude=m.longitude,
         )
         for m in matches
     ]

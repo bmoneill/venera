@@ -20,8 +20,8 @@ def resolve_location(coordinates: str) -> ResolvedLocation:
     Args:
         coordinates: Either raw ``"lat, lon"`` decimal coordinates, or a
             municipality name optionally qualified with a territory
-            and/or country (e.g. ``"Paris"``, ``"Paris, France"``, or
-            ``"Paris, Texas, United States"``).
+            and/or country (e.g. ``"Paris"``, ``"Paris, France"``,
+            ``"Paris, TX"``, or ``"Paris, Texas, United States"``).
 
     Returns:
         The resolved :class:`~backend.geodata.ResolvedLocation`.

@@ -13,16 +13,18 @@ bundled CSV source (``backend/data/municipalities.csv``) via
 
 import csv
 import re
-import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .database import SessionLocal
 from .models import Municipality as MunicipalityRow
+from .place_aliases import country_spellings, territory_spellings
+from .spelling import MAX_SEARCH_KEYS, fold_ascii, normalize_qualifier, search_keys
 
 _DATA_DIR: Path = Path(__file__).resolve().parent / "data"
 DEFAULT_CSV_PATH: Path = _DATA_DIR / "municipalities.csv"
@@ -50,25 +52,9 @@ _KM_PER_LIGHT_YEAR: float = 9_460_730_472_580.8
 #: worldwide, so the message is truncated for readability.
 _MAX_LISTED_AMBIGUOUS_MATCHES: int = 10
 
-
-def fold_ascii(text: str) -> str:
-    """Lower-case ``text`` and strip Latin diacritics, for fuzzy matching.
-
-    Used to build/query the ``search_name`` column so that, e.g., a user
-    typing "Sao Paulo" or "sao paulo" still matches a municipality stored
-    as "São Paulo". This only folds *combining* diacritics on Latin
-    characters (e.g. é -> e); it does not transliterate other scripts
-    (Cyrillic, CJK, Arabic, etc.) -- for those, matching relies on
-    GeoNames' own precomputed ASCII name.
-
-    Args:
-        text: Arbitrary text (a municipality name or a user's query).
-
-    Returns:
-        The lower-cased, diacritic-stripped text.
-    """
-    normalized = unicodedata.normalize("NFKD", text)
-    return "".join(ch for ch in normalized if not unicodedata.combining(ch)).lower()
+#: How many leading comma-separated parts of a query may belong to the place
+#: name itself. A few GeoNames names contain commas (e.g. "Winkl, Kartitsch").
+_MAX_NAME_PARTS: int = 8
 
 
 def _prefix_upper_bound(text: str) -> Optional[str]:
@@ -127,14 +113,26 @@ class AmbiguousMunicipalityError(LocationError):
         """
         self.matches = matches
         shown = matches[:_MAX_LISTED_AMBIGUOUS_MATCHES]
-        options = "; ".join(m.label for m in shown)
+        label_counts = Counter(m.label for m in matches)
+        # Identical labels can only be told apart by position.
+        options = "; ".join(
+            (
+                f"{m.label} ({m.latitude:.4f}, {m.longitude:.4f})"
+                if label_counts[m.label] > 1
+                else m.label
+            )
+            for m in shown
+        )
         remaining = len(matches) - len(shown)
         if remaining > 0:
             options += f"; and {remaining} more"
-        super().__init__(
-            f"Multiple municipalities match this query: {options}. "
-            "Add a territory and/or country to disambiguate."
-        )
+        hint = "Add a territory and/or country to disambiguate."
+        if len(label_counts) < len(matches):
+            hint = (
+                "Add a territory and/or country, or enter the coordinates "
+                "instead, to disambiguate."
+            )
+        super().__init__(f"Multiple municipalities match this query: {options}. {hint}")
 
 
 # ---------------------------------------------------------------------------
@@ -249,43 +247,23 @@ def load_from_csv(path: "str | Path" = DEFAULT_CSV_PATH) -> list[Municipality]:
 # ---------------------------------------------------------------------------
 
 
-def load_from_db(session: Session) -> list[Municipality]:
-    """Load all municipalities from the application database.
-
-    Args:
-        session: An active SQLAlchemy session.
-
-    Returns:
-        A list of :class:`Municipality` instances, ordered by primary key.
-    """
-    rows = session.query(MunicipalityRow).order_by(MunicipalityRow.id).all()
-    return [
-        Municipality(
-            name=row.name,
-            territory=row.territory,
-            country=row.country,
-            latitude=row.latitude,
-            longitude=row.longitude,
-        )
-        for row in rows
-    ]
-
-
 def seed_municipalities_from_csv(
     session: Session, csv_path: "str | Path" = DEFAULT_CSV_PATH
 ) -> int:
     """Populate the ``municipalities`` table from the CSV source.
 
     This is a no-op if the table is already populated, so it is safe to
-    call unconditionally at application startup.
+    call unconditionally at application startup. A place gets one row per
+    spelling it should be findable under (see
+    :func:`backend.spelling.search_keys`).
 
     Args:
         session: An active SQLAlchemy session.
         csv_path: Path to the CSV file to seed from.
 
     Returns:
-        The number of municipality rows inserted (``0`` if the table was
-        already populated).
+        The number of municipalities added (``0`` if the table was already
+        populated).
     """
     already_seeded = session.query(MunicipalityRow.id).first() is not None
     if already_seeded:
@@ -300,10 +278,11 @@ def seed_municipalities_from_csv(
                 country=m.country,
                 latitude=m.latitude,
                 longitude=m.longitude,
-                search_name=fold_ascii(m.name),
+                search_name=search_key,
                 population=0,
             )
             for m in municipalities
+            for search_key in search_keys(m.name)
         ]
     )
     session.commit()
@@ -311,111 +290,24 @@ def seed_municipalities_from_csv(
 
 
 # ---------------------------------------------------------------------------
-# In-memory lookup index
-# ---------------------------------------------------------------------------
-
-
-class MunicipalityGazetteer:
-    """Case-insensitive, in-memory index over a list of municipalities."""
-
-    def __init__(self, municipalities: Iterable[Municipality]) -> None:
-        """Build the lookup index.
-
-        Args:
-            municipalities: The municipalities to index, in any order.
-        """
-        self._all: list[Municipality] = list(municipalities)
-        self._by_name: dict[str, list[Municipality]] = {}
-        for municipality in self._all:
-            key = municipality.name.strip().lower()
-            self._by_name.setdefault(key, []).append(municipality)
-
-    @classmethod
-    def from_csv(cls, path: "str | Path" = DEFAULT_CSV_PATH) -> "MunicipalityGazetteer":
-        """Build a gazetteer by parsing a CSV file."""
-        return cls(load_from_csv(path))
-
-    @classmethod
-    def from_db(cls, session: Session) -> "MunicipalityGazetteer":
-        """Build a gazetteer by querying the application database."""
-        return cls(load_from_db(session))
-
-    def find(
-        self,
-        name: str,
-        territory: Optional[str] = None,
-        country: Optional[str] = None,
-    ) -> list[Municipality]:
-        """Look up municipalities by name, optionally filtered further.
-
-        Args:
-            name: Municipality name (case-insensitive, exact match).
-            territory: If given, restrict matches to this territory
-                (case-insensitive, exact match).
-            country: If given, restrict matches to this country
-                (case-insensitive, exact match).
-
-        Returns:
-            All municipalities matching the given criteria, in dataset
-            order. Empty if none match.
-        """
-        candidates = list(self._by_name.get(name.strip().lower(), ()))
-        if territory:
-            wanted = territory.strip().lower()
-            candidates = [m for m in candidates if m.territory.lower() == wanted]
-        if country:
-            wanted = country.strip().lower()
-            candidates = [m for m in candidates if m.country.lower() == wanted]
-        return candidates
-
-    def suggest(self, prefix: str, limit: int = 10) -> list[Municipality]:
-        """Return municipalities whose name starts with ``prefix``.
-
-        Intended for text-completion in a search-as-you-type UI (e.g. a
-        municipality dropdown). Matching is case-insensitive and based on
-        the municipality's ``name`` only (not its territory or country).
-
-        Args:
-            prefix: The partial municipality name typed by the user. A
-                blank/whitespace-only prefix yields no suggestions.
-            limit: Maximum number of suggestions to return.
-
-        Returns:
-            Matching municipalities, sorted by name, then territory, then
-            country, truncated to ``limit`` entries. Empty if ``prefix``
-            is blank or nothing matches.
-        """
-        text = prefix.strip().lower()
-        if not text:
-            return []
-        matches = [m for m in self._all if m.name.lower().startswith(text)]
-        matches.sort(key=lambda m: (m.name, m.territory, m.country))
-        return matches[:limit]
-
-    def __len__(self) -> int:
-        return len(self._all)
-
-
-# ---------------------------------------------------------------------------
-# SQL-backed lookup index (for large, e.g. GeoNames-scale, datasets)
+# Lookup index
 # ---------------------------------------------------------------------------
 
 
 class SqlMunicipalityGazetteer:
     """Municipality index backed directly by indexed SQL queries.
 
-    Unlike :class:`MunicipalityGazetteer`, this class never materializes
-    the full municipality table in Python memory or performs an
-    in-memory linear scan. Instead, every lookup issues one or two
-    narrowly-scoped SQL queries against indexed columns -- see
-    :meth:`suggest` for why it uses two queries instead of one.
+    This class never loads the full municipality table into Python memory
+    or scans it. Instead, every lookup issues one or two narrowly-scoped SQL
+    queries against indexed columns -- see :meth:`suggest` for why it uses
+    two queries instead of one.
 
-    This is what makes text-completion remain fast even when the
-    ``municipalities`` table holds millions of rows -- e.g. after
-    importing the full GeoNames gazetteer via
-    since :class:`MunicipalityGazetteer`
-    loading every row into a Python list at startup (and re-scanning that
-    list on every keystroke) would not scale to that size.
+    This is what keeps text-completion fast even when the
+    ``municipalities`` table holds millions of rows, e.g. after importing
+    the full GeoNames gazetteer (see :mod:`backend.geonames_import`).
+
+    A place can have several rows that differ only in ``search_name``. The
+    lookups return such a place once.
     """
 
     #: Safety cap on how many rows an unqualified :meth:`find` query can
@@ -435,42 +327,36 @@ class SqlMunicipalityGazetteer:
         """
         self._session_factory = session_factory
 
-    def find(
-        self,
-        name: str,
-        territory: Optional[str] = None,
-        country: Optional[str] = None,
-    ) -> list[Municipality]:
+    def find(self, name: str, qualifier: Optional[str] = None) -> list[Municipality]:
         """Look up municipalities by name, optionally filtered further.
 
         Args:
             name: Municipality name (case/accent-insensitive, exact match).
-            territory: If given, restrict matches to this territory
-                (case-insensitive, exact match).
-            country: If given, restrict matches to this country
-                (case-insensitive, exact match).
+            qualifier: If given, restrict matches to this country, territory,
+                or ``"territory, country"``. Common abbreviations and
+                alternative names are accepted (see
+                :func:`_filter_by_qualifier`).
 
         Returns:
-            Up to :attr:`_MAX_FIND_RESULTS` municipalities matching the
-            given criteria. Empty if none match.
+            The municipalities matching the given criteria, at most
+            :attr:`_MAX_FIND_RESULTS` if there is no ``qualifier``. Empty if
+            none match.
         """
         session = self._session_factory()
         try:
             query = session.query(MunicipalityRow).filter(
                 MunicipalityRow.search_name == fold_ascii(name.strip())
             )
-            if territory:
-                query = query.filter(
-                    func.lower(MunicipalityRow.territory) == territory.strip().lower()
-                )
-            if country:
-                query = query.filter(
-                    func.lower(MunicipalityRow.country) == country.strip().lower()
-                )
-            rows = query.limit(self._MAX_FIND_RESULTS).all()
-            return [_row_to_municipality(row) for row in rows]
+            if not qualifier:
+                query = query.limit(self._MAX_FIND_RESULTS)
+            matches = [_row_to_municipality(row) for row in query.all()]
         finally:
             session.close()
+
+        matches = list(dict.fromkeys(matches))
+        if qualifier:
+            matches = _filter_by_qualifier(matches, qualifier)
+        return matches
 
     def suggest(self, prefix: str, limit: int = 10) -> list[Municipality]:
         """Return municipalities whose name starts with ``prefix``.
@@ -504,7 +390,7 @@ class SqlMunicipalityGazetteer:
            over ``search_name``, ``population``, ``name``, ``territory``,
            ``country``) -- so SQLite never touches the main table for
            this step.
-        2. Fetch the full rows for just those (at most ``limit``) ids.
+        2. Fetch the full rows for just those few ids.
 
         Args:
             prefix: The partial municipality name typed by the user. A
@@ -520,6 +406,9 @@ class SqlMunicipalityGazetteer:
             return []
 
         upper_bound = _prefix_upper_bound(text)
+        # Several spellings of one place can share a prefix, so fetch enough
+        # rows to fill the list after duplicates are dropped.
+        max_rows = limit * MAX_SEARCH_KEYS
 
         session = self._session_factory()
         try:
@@ -536,7 +425,7 @@ class SqlMunicipalityGazetteer:
                     MunicipalityRow.territory,
                     MunicipalityRow.country,
                 )
-                .limit(limit)
+                .limit(max_rows)
                 .all()
             ]
             if not ordered_ids:
@@ -548,12 +437,13 @@ class SqlMunicipalityGazetteer:
                 .filter(MunicipalityRow.id.in_(ordered_ids))
                 .all()
             }
-            return [
+            matches = [
                 _row_to_municipality(rows_by_id[municipality_id])
                 for municipality_id in ordered_ids
                 if municipality_id in rows_by_id
                 and rows_by_id[municipality_id].search_name.startswith(text)
             ]
+            return list(dict.fromkeys(matches))[:limit]
         finally:
             session.close()
 
@@ -574,6 +464,47 @@ def _row_to_municipality(row: MunicipalityRow) -> Municipality:
         latitude=row.latitude,
         longitude=row.longitude,
     )
+
+
+def _filter_by_qualifier(
+    matches: list[Municipality], qualifier: str
+) -> list[Municipality]:
+    """Keep the municipalities that a territory and/or country describes.
+
+    Whole strings are compared instead of being split at commas, because
+    some territory and country names contain commas themselves (e.g.
+    "Washington, D.C." or "Bonaire, Sint Eustatius and Saba").
+
+    Args:
+        matches: The municipalities to filter.
+        qualifier: A country, a territory, or ``"territory, country"``.
+
+    Returns:
+        The matching municipalities, in their original order. A name that is
+        both a country and a territory (e.g. "Georgia") means the country,
+        unless no municipality matches there. Two-letter codes such as "CA"
+        are too ambiguous for that, so they match either.
+    """
+    wanted = normalize_qualifier(qualifier)
+    by_country: list[Municipality] = []
+    by_territory: list[Municipality] = []
+    by_either: list[Municipality] = []
+    by_both: list[Municipality] = []
+    for match in matches:
+        countries = country_spellings(match.country)
+        territories = territory_spellings(match.territory, match.country)
+        if wanted in countries:
+            by_country.append(match)
+        if wanted in territories:
+            by_territory.append(match)
+        if wanted in countries or wanted in territories:
+            by_either.append(match)
+        if any(f"{t}, {c}" == wanted for t in territories for c in countries):
+            by_both.append(match)
+
+    if len(wanted) == 2:
+        return by_either
+    return by_country or by_territory or by_both
 
 
 # ---------------------------------------------------------------------------
@@ -610,8 +541,32 @@ def try_parse_lat_lon(text: str) -> Optional[tuple[float, float]]:
     return lat, lon
 
 
+def _find_matches(text: str, gazetteer: SqlMunicipalityGazetteer) -> list[Municipality]:
+    """Look up a place name that may be followed by a territory and country.
+
+    Everything before the first comma is tried as the name first. If that
+    finds nothing, longer names are tried, since the name itself may contain
+    commas.
+
+    Args:
+        text: The place text, not starting with a comma.
+        gazetteer: The municipality index to search.
+
+    Returns:
+        The matches for the shortest name that has any. Empty if none do.
+    """
+    parts = text.split(",")
+    for name_length in range(1, min(len(parts), _MAX_NAME_PARTS) + 1):
+        name = ",".join(parts[:name_length])
+        qualifier = ",".join(parts[name_length:]).strip(", ")
+        matches = gazetteer.find(name, qualifier)
+        if matches:
+            return matches
+    return []
+
+
 def resolve_coordinates(
-    coordinates: str, gazetteer: "MunicipalityGazetteer | SqlMunicipalityGazetteer"
+    coordinates: str, gazetteer: SqlMunicipalityGazetteer
 ) -> ResolvedLocation:
     """Resolve a user-supplied ``coordinates`` search parameter.
 
@@ -619,7 +574,8 @@ def resolve_coordinates(
 
     * Raw decimal coordinates, e.g. ``"48.8566, 2.3522"``.
     * A municipality name, e.g. ``"Paris"``.
-    * A municipality name with a country, e.g. ``"Paris, France"``.
+    * A municipality name with a country or territory, e.g.
+      ``"Paris, France"``, ``"Paris, Texas"``, or ``"Paris, TX"``.
     * A municipality name with a territory and country, e.g.
       ``"Paris, Texas, United States"``.
 
@@ -656,15 +612,12 @@ def resolve_coordinates(
             latitude=lat, longitude=lon, label=f"{lat:.4f}, {lon:.4f}"
         )
 
-    parts = [part.strip() for part in text.split(",") if part.strip()]
-    if not parts:
+    # Leading commas would otherwise leave the place name empty.
+    text = text.lstrip(", ")
+    if not text:
         raise InvalidCoordinatesError("Coordinates must not be empty.")
 
-    name = parts[0]
-    territory = parts[1] if len(parts) >= 3 else None
-    country = parts[-1] if len(parts) >= 2 else None
-
-    matches = gazetteer.find(name, territory=territory, country=country)
+    matches = _find_matches(text, gazetteer)
     if not matches:
         raise MunicipalityNotFoundError(
             f"No municipality found matching '{coordinates}'."
@@ -684,10 +637,10 @@ def resolve_coordinates(
 # Module-level singleton
 # ---------------------------------------------------------------------------
 
-_gazetteer: Optional["MunicipalityGazetteer | SqlMunicipalityGazetteer"] = None
+_gazetteer: Optional[SqlMunicipalityGazetteer] = None
 
 
-def get_gazetteer() -> "MunicipalityGazetteer | SqlMunicipalityGazetteer":
+def get_gazetteer() -> SqlMunicipalityGazetteer:
     """Return the process-wide municipality gazetteer, building it on first use.
 
     Municipality data is read from the application's SQLAlchemy-managed
