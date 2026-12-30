@@ -176,12 +176,29 @@ def test_nothing_is_built_or_deployed_before_the_checks() -> None:
     assert jobs["deploy"]["needs"] == "build-and-push"
 
 
+def _runs_on_push(workflow: Path) -> bool:
+    """Return whether ``workflow`` runs for commits pushed to a branch."""
+    # YAML 1.1 reads the key "on" as a boolean.
+    return "push" in yaml.safe_load(workflow.read_text(encoding="utf-8"))[True]
+
+
+def test_deploys_do_not_overlap() -> None:
+    """A deploy that has started is finished before the next one."""
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+
+    assert workflow["concurrency"] == {"group": "deploy", "cancel-in-progress": False}
+
+
 def test_deploy_requires_every_check(tmp_path: Path) -> None:
-    """Every other workflow in the repository has to pass first."""
+    """Every other workflow that runs for the pushed commit has to pass first."""
     exit_code, lookups = _run_checks(tmp_path)
 
     assert exit_code == 0
-    others = {path.name for path in _WORKFLOW.parent.glob("*.yml")} - {_WORKFLOW.name}
+    others = {
+        path.name
+        for path in _WORKFLOW.parent.glob("*.yml")
+        if path != _WORKFLOW and _runs_on_push(path)
+    }
     assert set(lookups) == others
 
 
