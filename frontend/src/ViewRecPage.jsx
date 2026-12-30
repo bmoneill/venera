@@ -24,8 +24,8 @@ function describe(result) {
 
 /**
  * ViewRecPage lets users find the soonest time a celestial
- * object will be in clear view from their location, and the moment it
- * stands highest if the API reports one.
+ * object will be in clear view from their location, and the best moment
+ * to see it if the API reports one.
  */
 export default function ViewRecPage() {
     const [objectName, setObjectName] = useState('')
@@ -208,7 +208,7 @@ export default function ViewRecPage() {
                                         ✦
                                     </span>
                                     <span className="data-label">
-                                        Best Time (Highest in the Sky)
+                                        Best Time
                                     </span>
                                     <span className="data-value viewrec-time">
                                         <EventTime iso={result.best_time} />

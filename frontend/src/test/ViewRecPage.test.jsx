@@ -53,7 +53,7 @@ describe('ViewRecPage', () => {
         )
         expect(cellText('Next Viewing Time')).toContain('18:00:00 GMT')
         expect(cellText('Next Viewing Time')).toContain('In your time zone')
-        const best = cellText('Best Time (Highest in the Sky)')
+        const best = cellText('Best Time')
         expect(best).toContain('22:30:00 GMT')
         expect(best).toContain('Altitude 60.00° · Azimuth 180.00°')
         expect(cellText('Equipment')).toContain('Telescope')
