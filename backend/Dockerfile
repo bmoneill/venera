@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 WORKDIR /app
 
@@ -6,19 +6,16 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Ephemeris files land here; mount a named volume at /app/data to persist them
+# The SQLite DB lands in /app/data; mount a named volume there to persist it.
 RUN mkdir -p /app/data
 
 # Copy the backend package
-COPY __init__.py astronomy.py calendar.py calendar_events.py compass.py \
-     countries.py database.py geodata.py geonames_import.py location.py \
-     magnitudes.py main.py models.py moons.py municipalities.py search.py \
-     viewrec.py visibility.py weather.py openmeteo.py ./backend/
+COPY *.py ./backend/
 COPY data ./backend/data
 COPY scripts ./backend/scripts
 
-# Run as a non-root user; the SQLite DB and Skyfield ephemeris files are
-# written under /app/data at runtime, so it needs to be writable by appuser.
+# Run as a non-root user; the SQLite DB is written under /app/data at runtime,
+# so it needs to be writable by appuser.
 RUN groupadd -r appuser && useradd -r -g appuser -d /app appuser \
     && chown -R appuser:appuser /app
 

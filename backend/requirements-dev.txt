@@ -1,0 +1,13 @@
+-r requirements.txt
+astroid==4.0.4
+dill==0.4.1
+iniconfig==2.3.0
+isort==8.0.1
+mccabe==0.7.0
+packaging==26.2
+platformdirs==4.11.0
+pluggy==1.6.0
+Pygments==2.20.0
+pylint==4.0.9
+pytest==9.1.1
+tomlkit==0.15.1
