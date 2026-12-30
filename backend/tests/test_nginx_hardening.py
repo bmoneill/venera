@@ -52,3 +52,11 @@ def test_frontend_image_installs_the_hardening_config() -> None:
     """The config only takes effect if the image copies it into ``conf.d``."""
     dockerfile = _directives("frontend/Dockerfile")
     assert "COPY nginx-hardening.conf /etc/nginx/conf.d/" in dockerfile
+
+
+def test_host_config_works_with_older_nginx() -> None:
+    """The host has the nginx of its distribution, which may predate 1.25.1."""
+    config = _directives("deploy/nginx-venera.conf")
+
+    assert "http2 on;" not in config
+    assert "listen 443 ssl http2;" in config

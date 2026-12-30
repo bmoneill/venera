@@ -161,8 +161,8 @@ def _site(tmp_path: Path) -> Iterator[Site]:
     host = _read("deploy/nginx-venera.conf")
     # Without a certificate only plain HTTP works, so the redirect is left out.
     host = re.sub(r"^server \{.*?^\}\n", "", host, count=1, flags=re.M | re.S)
-    host = re.sub(r"^\s*(listen \[|http2|ssl_).*\n", "", host, flags=re.M)
-    host = host.replace("listen 443 ssl;", f"listen 127.0.0.1:{host_port};")
+    host = re.sub(r"^\s*(listen \[|ssl_).*\n", "", host, flags=re.M)
+    host = host.replace("listen 443 ssl http2;", f"listen 127.0.0.1:{host_port};")
     host = host.replace("127.0.0.1:3000", f"127.0.0.1:{container_port}")
 
     processes: list[subprocess.Popen[bytes]] = []
