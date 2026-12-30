@@ -1,15 +1,18 @@
 """Venera FastAPI application entry point."""
 
 import os
-from typing import Any, cast
+import threading
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, cast
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from skyfield.api import wgs84
 
 from . import astronomy, geodata
 from .calendar_router import router as calendar_router
 from .database import Base, SessionLocal, engine
+from .ephemeris import require_ephemeris
 from .municipalities import router as municipalities_router
 from .search import router as search_router
 from .viewrec import router as viewrec_router
@@ -32,6 +35,24 @@ def _parse_allowed_origins(value: str) -> list[str]:
     return [origin.strip() for origin in value.split(",") if origin.strip()]
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Retry loading a missing ephemeris for as long as the server runs.
+
+    Args:
+        _app: The application being started.
+
+    Yields:
+        Control to the running application.
+    """
+    stop = threading.Event()
+    astronomy.keep_trying_to_load(stop)
+    try:
+        yield
+    finally:
+        stop.set()
+
+
 Base.metadata.create_all(bind=engine)
 
 _seed_session = SessionLocal()
@@ -40,7 +61,7 @@ try:
 finally:
     _seed_session.close()
 
-app = FastAPI(title="Venera API")
+app = FastAPI(title="Venera API", lifespan=_lifespan)
 allowed_origins = _parse_allowed_origins(
     os.getenv("ALLOWED_ORIGINS", _DEFAULT_ALLOWED_ORIGINS)
 )
@@ -52,19 +73,26 @@ app.add_middleware(
 )
 
 app.include_router(search_router)
-app.include_router(viewrec_router)
+app.include_router(viewrec_router, dependencies=[Depends(require_ephemeris)])
 app.include_router(municipalities_router)
 app.include_router(weather_router)
-app.include_router(calendar_router)
+app.include_router(calendar_router, dependencies=[Depends(require_ephemeris)])
 
 
-@app.get("/api/health")
+@app.get("/api/health", dependencies=[Depends(require_ephemeris)])
 def health() -> dict[str, str]:
-    """Return a simple liveness probe."""
+    """Report whether the API can serve requests.
+
+    Returns:
+        ``{"status": "ok"}``.
+
+    Raises:
+        HTTPException: 503 if the astronomical ephemeris is unavailable.
+    """
     return {"status": "ok"}
 
 
-@app.get("/api/moon")
+@app.get("/api/moon", dependencies=[Depends(require_ephemeris)])
 def moon() -> dict[str, float]:
     """Return the Moon's current position and phase as seen from (0°, 0°)."""
     from skyfield import almanac
