@@ -623,6 +623,11 @@ def resolve_coordinates(
             f"No municipality found matching '{coordinates}'."
         )
     if len(matches) > 1:
+        # Accents are ignored, so "Tehran, Tehran, Iran" also finds "Tehrān".
+        # A label copied from the suggestions should still mean that place.
+        exact = [match for match in matches if match.label == text]
+        matches = exact if len(exact) == 1 else matches
+    if len(matches) > 1:
         raise AmbiguousMunicipalityError(matches)
 
     municipality = matches[0]

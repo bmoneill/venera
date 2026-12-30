@@ -440,6 +440,19 @@ class TestResolvePlaceFormats:
         assert "(15.3000, -88.3000)" in message
         assert "enter the coordinates" in message
 
+    def test_exact_label_wins_over_the_same_name_with_other_accents(
+        self, make_gazetteer
+    ):
+        gazetteer = make_gazetteer(
+            "name,territory,country,latitude,longitude\n"
+            "Tehran,Tehran,Iran,35.6944,51.4215\n"
+            "Tehrān,Tehran,Iran,36.0000,51.0000\n"
+        )
+        resolved = geodata.resolve_coordinates("Tehran, Tehran, Iran", gazetteer)
+        assert resolved.latitude == pytest.approx(35.6944)
+        with pytest.raises(geodata.AmbiguousMunicipalityError):
+            geodata.resolve_coordinates("Tehran, Iran", gazetteer)
+
     def test_unknown_qualifier_raises(self, places_gazetteer):
         with pytest.raises(geodata.MunicipalityNotFoundError):
             geodata.resolve_coordinates("Paris, Nowhere", places_gazetteer)
