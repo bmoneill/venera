@@ -20,6 +20,11 @@ handled by nginx + certbot running directly on the VPS host (outside
 Docker); see [`nginx-venera.conf`](nginx-venera.conf) for a reference host
 nginx config, and the checklist below for the one-time setup.
 
+The workflow first waits until the Bandit, ESLint, Pylint and Pytest workflows
+have passed for the same commit. If one of them fails, nothing is built or
+deployed. After re-running a failed check, re-run the failed jobs of the
+deploy as well.
+
 ## Running manually
 
 For reference (e.g. to debug or redeploy the production stack directly
