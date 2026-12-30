@@ -16,7 +16,7 @@ by the California Privacy Rights Act ("CPRA").
 
 Venera is operated by:
 
-**Ben O'Neill**
+**Ben O'Neill**  
 Email: **[ben@oneill.sh](mailto:ben@oneill.sh)**
 
 For purposes of the GDPR, Ben O'Neill is the data controller for personal data
@@ -34,17 +34,25 @@ visibility, provide weather information, or recommend observing conditions.
 
 You may provide a location through information such as:
 
-- a municipality or place name; or
-- latitude and longitude coordinates
+- a municipality or place name;
+- latitude and longitude coordinates; or
+- your device's location, if you press "Use my location"
 
-**Venera does not retain or log the location information you provide for these purposes.**
+**Venera does not log the location information you provide for these purposes, or
+retain it beyond the short-lived cache described below.**
 
 Location information is processed only as necessary to perform the requested
 calculation or provide the requested information. It is not associated with a
 user account or maintained as a history of locations you have searched.
 
-If device location services are used, your browser or operating system may
-separately request your permission before providing location information to Venera.
+To avoid repeating long calculations, results for a rounded location may be kept
+in the server's memory for a short time. They are not written to disk or linked
+to you or your IP address.
+
+Venera asks for your device's location only when you press "Use my location".
+Your browser or operating system may separately request your permission. The
+coordinates are rounded to three decimal places (about 100 meters) in your
+browser before they are sent to Venera.
 
 ### IP Addresses
 
@@ -251,7 +259,8 @@ categories of personal information:
   submitted by a user for Venera functionality.
 - Source: provided directly by the user or, with permission, by the user's device.
 - Purpose: astronomical calculations, weather information, and observing recommendations.
-- Retention: processed transiently and not retained by Venera.
+- Retention: processed transiently and not retained by Venera beyond the
+  short-lived cache described in Section 2.
 - Sold or shared for cross-context behavioral advertising: **No**.
 
 ### Sale and Sharing of Personal Information
@@ -272,8 +281,9 @@ Precise geolocation may be treated as sensitive personal information under
 California law.
 
 Where Venera processes precise location information, it is used only to provide
-functionality specifically requested by the user and is not retained by Venera
-or used to build a user profile.
+functionality specifically requested by the user. It is not retained by Venera
+beyond the short-lived cache described in Section 2, or used to build a user
+profile.
 
 Venera does not use or disclose sensitive personal information for purposes that
 require offering a separate right to limit such processing.
@@ -371,5 +381,5 @@ different processing of previously collected personal information begins.
 Questions, concerns, or requests concerning this Privacy Policy or personal data
 processed by Venera may be directed to:
 
-**Ben O'Neill**
+**Ben O'Neill**  
 **[ben@oneill.sh](mailto:ben@oneill.sh)**

@@ -20,8 +20,10 @@ async function apiFetch(path, options = {}) {
     return res.json()
 }
 
-export async function fetchMoon() {
-    return apiFetch('/api/moon')
+export async function fetchMoon(coordinates) {
+    if (!coordinates) return apiFetch('/api/moon')
+    const params = new URLSearchParams({ coordinates })
+    return apiFetch(`/api/moon?${params}`)
 }
 
 export async function searchObject(name, coordinates) {

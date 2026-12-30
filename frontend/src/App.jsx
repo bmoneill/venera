@@ -2,6 +2,7 @@ import { Routes, Route, NavLink, Link } from 'react-router-dom'
 import './App.css'
 import CalendarPage from './CalendarPage'
 import MoonPage from './MoonPage'
+import NotFoundPage from './NotFoundPage'
 import PrivacyPage from './PrivacyPage'
 import SearchPage from './SearchPage'
 import ViewRecPage from './ViewRecPage'
@@ -68,11 +69,23 @@ export default function App() {
                     <Route path="/weather" element={<WeatherPage />} />
                     <Route path="/calendar" element={<CalendarPage />} />
                     <Route path="/privacy" element={<PrivacyPage />} />
+                    <Route path="*" element={<NotFoundPage />} />
                 </Routes>
             </main>
 
             <footer className="app-footer">
                 <p>Venera &mdash; the sky, quantified</p>
+                <p className="footer-links">
+                    Place names from{' '}
+                    <a href="https://www.geonames.org/">GeoNames</a>, adapted (
+                    <a href="https://creativecommons.org/licenses/by/4.0/">
+                        CC BY 4.0
+                    </a>
+                    ) &middot; Ephemeris data courtesy{' '}
+                    <a href="https://ssd.jpl.nasa.gov/planets/eph_export.html">
+                        NASA/JPL-Caltech
+                    </a>
+                </p>
                 <p className="footer-links">
                     <Link to="/privacy">Privacy Policy</Link>
                 </p>
