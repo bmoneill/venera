@@ -30,7 +30,8 @@ class TestRequiredEquipment:
         ("key", "magnitude", "expected"),
         [
             ("sirius", -1.46, "naked_eye"),
-            ("uranus", rules.NAKED_EYE_LIMITING_MAGNITUDE, "naked_eye"),
+            ("vega", rules.NAKED_EYE_LIMITING_MAGNITUDE, "naked_eye"),
+            ("uranus", 5.4, "binoculars"),
             ("neptune", 7.8, "binoculars"),
             ("neptune", rules.BINOCULAR_LIMITING_MAGNITUDE, "binoculars"),
             ("pluto", 15.1, "telescope"),

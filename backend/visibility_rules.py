@@ -61,9 +61,10 @@ MIN_DAYLIGHT_SUN_SEPARATION_DEGREES: float = 20.0
 #: Maximum total cloud cover (percentage).
 MAX_CLOUD_COVER_PERCENT: float = 50.0
 
-#: Faintest magnitude generally visible to the naked eye under a clear,
-#: dark sky away from significant light pollution.
-NAKED_EYE_LIMITING_MAGNITUDE: float = 6.0
+#: Faintest magnitude that most people can see with the naked eye. About 6 is
+#: possible at a very dark site, but few people observe from one. With this
+#: limit, Uranus (5.4 at its brightest) always needs binoculars.
+NAKED_EYE_LIMITING_MAGNITUDE: float = 5.0
 
 #: Faintest magnitude that ordinary binoculars (such as 10x50) show well.
 BINOCULAR_LIMITING_MAGNITUDE: float = 9.0
