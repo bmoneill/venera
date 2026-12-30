@@ -485,6 +485,63 @@ class TestSearchSpellings:
         assert [m.name for m in gazetteer.suggest("t", limit=2)] == ["Tromsø"]
 
 
+class TestSharedNames:
+    """Tests for choosing among places that share a name."""
+
+    @pytest.fixture
+    def add_places(self, tmp_path):
+        """Return a function that builds a gazetteer from populations.
+
+        Each place is called "Springfield" and has its population as latitude
+        in thousandths, so that the tests can tell which one was chosen.
+        """
+
+        def build(populations):
+            engine = create_engine(f"sqlite:///{tmp_path / 'shared.db'}")
+            Base.metadata.create_all(bind=engine)
+            session_factory = sessionmaker(bind=engine)
+            with session_factory() as session:
+                session.add_all(
+                    MunicipalityRow(
+                        name="Springfield",
+                        search_name="springfield",
+                        territory=f"Territory{index}",
+                        country="United States",
+                        latitude=population / 1000,
+                        longitude=0.0,
+                        population=population,
+                    )
+                    for index, population in enumerate(populations)
+                )
+                session.commit()
+            return geodata.SqlMunicipalityGazetteer(session_factory=session_factory)
+
+        return build
+
+    @pytest.mark.parametrize("text", ["Springfield", "Springfield, United States"])
+    @pytest.mark.parametrize("populations", [[0, 700], [100, 500, 20]])
+    def test_much_larger_place_is_chosen(self, add_places, text, populations):
+        resolved = geodata.resolve_coordinates(text, add_places(populations))
+        assert resolved.latitude == pytest.approx(max(populations) / 1000)
+
+    @pytest.mark.parametrize("populations", [[100, 499], [700, 700], [0, 0]])
+    def test_similar_or_unknown_sizes_are_ambiguous(self, add_places, populations):
+        with pytest.raises(geodata.AmbiguousMunicipalityError):
+            geodata.resolve_coordinates("Springfield", add_places(populations))
+
+    def test_smaller_place_can_still_be_named(self, add_places):
+        gazetteer = add_places([100, 9000])
+        resolved = geodata.resolve_coordinates("Springfield, Territory0", gazetteer)
+        assert resolved.latitude == pytest.approx(0.1)
+
+    def test_result_limit_keeps_the_largest_place(self, add_places, monkeypatch):
+        monkeypatch.setattr(geodata.SqlMunicipalityGazetteer, "_MAX_FIND_RESULTS", 2)
+        resolved = geodata.resolve_coordinates(
+            "Springfield", add_places([1, 2, 3, 9000])
+        )
+        assert resolved.latitude == pytest.approx(9.0)
+
+
 # ---------------------------------------------------------------------------
 # AmbiguousMunicipalityError
 # ---------------------------------------------------------------------------

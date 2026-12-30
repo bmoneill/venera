@@ -36,8 +36,7 @@ _CSV_FIELDS: tuple[str, ...] = ("name", "territory", "country", "latitude", "lon
 # The separator's two alternatives never compete for the same whitespace, so
 # matching stays linear on hostile input such as "9" plus thousands of spaces.
 _LAT_LON_RE = re.compile(
-    r"^\s*(?P<lat>[+-]?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)"
-    r"(?P<lon>[+-]?\d+(?:\.\d+)?)\s*$"
+    r"^\s*(?P<lat>[+-]?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)" r"(?P<lon>[+-]?\d+(?:\.\d+)?)\s*$"
 )
 
 #: Longest accepted location string. The longest label in the GeoNames
@@ -51,6 +50,11 @@ _KM_PER_LIGHT_YEAR: float = 9_460_730_472_580.8
 #: a common name (e.g. "San Jose") can match hundreds of tiny places
 #: worldwide, so the message is truncated for readability.
 _MAX_LISTED_AMBIGUOUS_MATCHES: int = 10
+
+#: How many times more inhabitants than the next largest a place needs, to be
+#: chosen among places that share a name. High enough that similar places, such
+#: as the two Cambridges, are still left for the user to choose from.
+_CLEARLY_LARGER_FACTOR: int = 5
 
 #: How many leading comma-separated parts of a query may belong to the place
 #: name itself. A few GeoNames names contain commas (e.g. "Winkl, Kartitsch").
@@ -150,6 +154,7 @@ class Municipality:
         country: The country it belongs to.
         latitude: Latitude in decimal degrees (positive is north).
         longitude: Longitude in decimal degrees (positive is east).
+        population: Number of inhabitants, or 0 if it is not known.
     """
 
     name: str
@@ -157,6 +162,7 @@ class Municipality:
     country: str
     latitude: float
     longitude: float
+    population: int = 0
 
     @property
     def label(self) -> str:
@@ -348,6 +354,8 @@ class SqlMunicipalityGazetteer:
                 MunicipalityRow.search_name == fold_ascii(name.strip())
             )
             if not qualifier:
+                # The cap must not cut off the largest places.
+                query = query.order_by(MunicipalityRow.population.desc())
                 query = query.limit(self._MAX_FIND_RESULTS)
             matches = [_row_to_municipality(row) for row in query.all()]
         finally:
@@ -464,6 +472,7 @@ def _row_to_municipality(row: MunicipalityRow) -> Municipality:
         country=row.country,
         latitude=row.latitude,
         longitude=row.longitude,
+        population=row.population,
     )
 
 
@@ -566,6 +575,25 @@ def _find_matches(text: str, gazetteer: SqlMunicipalityGazetteer) -> list[Munici
     return []
 
 
+def _clearly_largest(matches: list[Municipality]) -> Optional[Municipality]:
+    """Return the place that someone most likely means by a shared name.
+
+    Args:
+        matches: At least two municipalities that match the same query.
+
+    Returns:
+        The most populous one if it has at least
+        :data:`_CLEARLY_LARGER_FACTOR` times as many inhabitants as the
+        next, or ``None`` if they are too similar or no population is known.
+    """
+    largest, second = sorted(matches, key=lambda m: m.population, reverse=True)[:2]
+    if largest.population == 0:
+        return None
+    if largest.population < _CLEARLY_LARGER_FACTOR * second.population:
+        return None
+    return largest
+
+
 def resolve_coordinates(
     coordinates: str, gazetteer: SqlMunicipalityGazetteer
 ) -> ResolvedLocation:
@@ -579,6 +607,9 @@ def resolve_coordinates(
       ``"Paris, France"``, ``"Paris, Texas"``, or ``"Paris, TX"``.
     * A municipality name with a territory and country, e.g.
       ``"Paris, Texas, United States"``.
+
+    If several municipalities match, one that is much larger than the
+    others is used.
 
     Args:
         coordinates: The raw value of the ``coordinates`` query parameter.
@@ -596,7 +627,8 @@ def resolve_coordinates(
         MunicipalityNotFoundError: If no municipality matches the query.
         AmbiguousMunicipalityError: If more than one municipality matches
             an under-specified query (e.g. name only, when multiple
-            municipalities share that name).
+            municipalities share that name) and none is much larger than
+            the others.
     """
     if len(coordinates) > MAX_COORDINATES_LENGTH:
         raise InvalidCoordinatesError(
@@ -628,10 +660,10 @@ def resolve_coordinates(
         # A label copied from the suggestions should still mean that place.
         exact = [match for match in matches if match.label == text]
         matches = exact if len(exact) == 1 else matches
-    if len(matches) > 1:
+    municipality = matches[0] if len(matches) == 1 else _clearly_largest(matches)
+    if municipality is None:
         raise AmbiguousMunicipalityError(matches)
 
-    municipality = matches[0]
     return ResolvedLocation(
         latitude=municipality.latitude,
         longitude=municipality.longitude,

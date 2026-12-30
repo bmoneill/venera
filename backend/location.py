@@ -28,8 +28,8 @@ def resolve_location(coordinates: str) -> ResolvedLocation:
 
     Raises:
         HTTPException: 400 if the coordinates are malformed or out of
-            range, 404 if no municipality matches, or 409 if the query is
-            ambiguous.
+            range, 404 if no municipality matches, or 409 if several match
+            and none is much larger than the others.
     """
     try:
         return geodata.resolve_coordinates(coordinates, geodata.get_gazetteer())
