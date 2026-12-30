@@ -24,3 +24,6 @@ jobs:
           python-version: "3.14"
           targets: backend
           exclude: backend/tests
+      # The action above only reports its findings; it passes either way.
+      - name: Fail on findings
+        run: jq --exit-status '[.runs[].results[]] | length == 0' results.sarif
