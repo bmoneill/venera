@@ -25,6 +25,7 @@ SAMPLE_EVENTS = [
         description="Mars reaches its highest point in a dark sky as seen from Paris, Ile-de-France, France.",
         altitude_degrees=52.3,
         azimuth_degrees=178.5,
+        equipment="naked_eye",
     ),
 ]
 
@@ -72,6 +73,7 @@ class TestCalendarEndpoint:
             "azimuth_degrees",
             "cloud_cover_pct",
             "weather_description",
+            "equipment",
         }
 
     def test_moon_phase_event_omits_altaz(self, client, monkeypatch):
@@ -87,6 +89,7 @@ class TestCalendarEndpoint:
         mars_event = response.json()["events"][1]
         assert mars_event["altitude_degrees"] == pytest.approx(52.3)
         assert mars_event["azimuth_degrees"] == pytest.approx(178.5)
+        assert mars_event["equipment"] == "naked_eye"
 
     def test_event_includes_weather_fields_when_present(self, client, monkeypatch):
         events = [
@@ -149,6 +152,14 @@ class TestCalendarEndpointErrors:
         )
         response = client.get("/api/calendar", params=PARIS)
         assert response.status_code == 503
+
+    def test_too_many_computations_returns_503(self, client, monkeypatch):
+        _patch_build_calendar(
+            monkeypatch, error=calendar_events.CalendarBusyError("busy")
+        )
+        response = client.get("/api/calendar", params=PARIS)
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "10"
 
     def test_ambiguous_municipality_returns_409(self, client):
         response = client.get("/api/calendar", params={"coordinates": "Paris"})

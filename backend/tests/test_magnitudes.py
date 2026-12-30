@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from backend import magnitudes
@@ -44,10 +45,39 @@ class TestMoonMagnitude:
 class TestPlanetMagnitude:
     """Tests for :func:`backend.magnitudes.planet_magnitude`."""
 
-    def test_returns_none_for_unrecognised_target(self):
+    def test_uses_the_mean_when_skyfield_does_not_know_the_target(self):
         fake_apparent = MagicMock()
         fake_apparent.target = "not-a-real-target"
-        assert magnitudes.planet_magnitude(fake_apparent) is None
+        assert magnitudes.planet_magnitude("neptune", fake_apparent) == pytest.approx(
+            magnitudes.MEAN_PLANET_MAGNITUDES["neptune"]
+        )
+
+    def test_uses_the_mean_only_for_times_without_a_magnitude(self, monkeypatch):
+        """Skyfield returns NaN for some positions of Saturn."""
+        monkeypatch.setattr(
+            magnitudes,
+            "planetary_magnitude",
+            MagicMock(return_value=np.array([1.0, np.nan])),
+        )
+        values = magnitudes.planet_magnitude("saturn", MagicMock())
+        assert values.tolist() == [1.0, magnitudes.MEAN_PLANET_MAGNITUDES["saturn"]]
+
+
+class TestApparentMagnitude:
+    """Tests for :func:`backend.magnitudes.apparent_magnitude`."""
+
+    @pytest.mark.parametrize(
+        ("key", "expected"), [("sirius", -1.46), ("titan", 8.4), ("pluto", 15.1)]
+    )
+    def test_fixed_magnitudes_need_no_position(self, key, expected):
+        assert magnitudes.apparent_magnitude(key, None, None) == expected
+
+    def test_moon_depends_on_its_phase(self):
+        apparent = MagicMock()
+        apparent.phase_angle.return_value.degrees = np.array([0.0, 90.0])
+        full, quarter = magnitudes.apparent_magnitude("moon", apparent, MagicMock())
+        assert full == pytest.approx(-12.73)
+        assert quarter > full
 
 
 class TestStaticCatalogsCoverAllCatalogObjects:

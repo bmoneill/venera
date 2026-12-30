@@ -1,5 +1,6 @@
 """Tests for the /api/search endpoint."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,11 +17,11 @@ def _no_weather_by_default(monkeypatch):
     """By default, skip real network calls to the Open-Meteo service.
 
     Individual tests that care about cloud cover override
-    ``search.openmeteo.fetch_current_weather`` directly.
+    ``search.openmeteo.fetch_hourly_forecast`` directly.
     """
     monkeypatch.setattr(
         search.openmeteo,
-        "fetch_current_weather",
+        "fetch_hourly_forecast",
         MagicMock(
             side_effect=openmeteo.WeatherServiceError("network disabled in tests")
         ),
@@ -454,41 +455,46 @@ class TestSearchErrors:
 
 
 class TestIsCurrentlyVisible:
-    """Tests for the ``visible`` decision formula in isolation."""
+    """Tests for :func:`backend.search._is_currently_visible`.
+
+    The rules themselves are tested in ``test_visibility_rules``.
+    """
+
+    NIGHT = (-20.0, 0.0)
+    NOON = (50.0, 180.0)
 
     def test_true_when_all_conditions_satisfied(self):
-        assert search._is_currently_visible(20.0, -10.0, 20.0, 2.0) is True
+        assert search._is_currently_visible("vega", (45.0, 0.0), self.NIGHT, 10.0, 0.03)
 
-    def test_false_when_altitude_too_low(self):
-        assert search._is_currently_visible(5.0, -10.0, 20.0, 2.0) is False
-
-    def test_false_when_sky_not_dark_enough(self):
-        assert search._is_currently_visible(20.0, -3.0, 20.0, 2.0) is False
+    def test_false_when_not_in_clear_view(self):
+        assert not search._is_currently_visible(
+            "vega", (5.0, 0.0), self.NIGHT, 10.0, 0.03
+        )
 
     def test_false_when_too_cloudy(self):
-        assert search._is_currently_visible(20.0, -10.0, 80.0, 2.0) is False
+        assert not search._is_currently_visible(
+            "vega", (45.0, 0.0), self.NIGHT, 90.0, 0.03
+        )
 
     def test_true_when_cloud_cover_unknown(self):
-        assert search._is_currently_visible(20.0, -10.0, None, 2.0) is True
+        assert search._is_currently_visible("vega", (45.0, 0.0), self.NIGHT, None, 0.03)
 
-    def test_false_when_too_faint(self):
-        assert search._is_currently_visible(20.0, -10.0, 20.0, 10.0) is False
+    @pytest.mark.parametrize(
+        ("key", "magnitude"), [("neptune", 7.8), ("pluto", 15.1), ("io", 5.0)]
+    )
+    def test_false_when_equipment_is_needed(self, key, magnitude):
+        assert not search._is_currently_visible(
+            key, (45.0, 0.0), self.NIGHT, 0.0, magnitude
+        )
 
-    def test_boundary_altitude_is_inclusive(self):
-        assert search._is_currently_visible(10.0, -10.0, 0.0, 0.0) is True
-        assert search._is_currently_visible(9.99, -10.0, 0.0, 0.0) is False
+    def test_sun_is_visible_by_day(self):
+        assert search._is_currently_visible("sun", self.NOON, self.NOON, 0.0, -26.7)
 
-    def test_boundary_sun_altitude_is_inclusive(self):
-        assert search._is_currently_visible(20.0, -6.0, 0.0, 0.0) is True
-        assert search._is_currently_visible(20.0, -5.99, 0.0, 0.0) is False
-
-    def test_boundary_cloud_cover_is_exclusive(self):
-        assert search._is_currently_visible(20.0, -10.0, 49.99, 0.0) is True
-        assert search._is_currently_visible(20.0, -10.0, 50.0, 0.0) is False
-
-    def test_boundary_magnitude_is_inclusive(self):
-        assert search._is_currently_visible(20.0, -10.0, 0.0, 6.0) is True
-        assert search._is_currently_visible(20.0, -10.0, 0.0, 6.01) is False
+    @pytest.mark.parametrize(("key", "magnitude"), [("moon", -10.0), ("venus", -4.2)])
+    def test_moon_and_venus_are_visible_by_day(self, key, magnitude):
+        assert search._is_currently_visible(
+            key, (40.0, 100.0), self.NOON, 0.0, magnitude
+        )
 
 
 class TestCurrentCloudCoverPct:
@@ -497,17 +503,31 @@ class TestCurrentCloudCoverPct:
     def _location(self):
         return ResolvedLocation(latitude=48.8566, longitude=2.3522, label="Paris")
 
-    def test_returns_cloud_cover_from_weather_service(self, monkeypatch):
-        weather = MagicMock(cloud_cover_pct=42.0)
+    @pytest.mark.parametrize("hour", [12, 23])
+    def test_returns_forecast_for_the_nearest_hour(self, monkeypatch, hour):
+        """Also works after 23:00, when the first forecast day has ended."""
+        now = datetime(2024, 6, 1, hour, 40, tzinfo=timezone.utc)
+        midnight = now.replace(hour=0, minute=0)
+
+        def fetch(_latitude, _longitude, days):
+            hours = range(24 * days)
+            return openmeteo.HourlyForecast(
+                times=[midnight + timedelta(hours=h) for h in hours],
+                cloud_cover_pct=[float(h) for h in hours],
+                weather_code=[0 for _ in hours],
+                precipitation_probability_pct=[0.0 for _ in hours],
+            )
+
+        monkeypatch.setattr(search.openmeteo, "fetch_hourly_forecast", fetch)
         monkeypatch.setattr(
-            search.openmeteo, "fetch_current_weather", MagicMock(return_value=weather)
+            search, "datetime", MagicMock(now=MagicMock(return_value=now))
         )
-        assert search._current_cloud_cover_pct(self._location()) == 42.0
+        assert search._current_cloud_cover_pct(self._location()) == hour + 1
 
     def test_returns_none_on_weather_service_error(self, monkeypatch):
         monkeypatch.setattr(
             search.openmeteo,
-            "fetch_current_weather",
+            "fetch_hourly_forecast",
             MagicMock(side_effect=openmeteo.WeatherServiceError("down")),
         )
         assert search._current_cloud_cover_pct(self._location()) is None
@@ -524,7 +544,7 @@ class TestVisibleField:
     def test_visible_true_when_conditions_met(self, client, monkeypatch):
         _patch_astronomy(monkeypatch, alt_degrees=30.0)
         monkeypatch.setattr(
-            search, "_sun_altitude_degrees", MagicMock(return_value=-20.0)
+            search, "_sun_altaz_degrees", MagicMock(return_value=(-20.0, 0.0))
         )
         response = client.get(
             "/api/search", params={"name": "Vega", "coordinates": "Paris, France"}
@@ -536,7 +556,7 @@ class TestVisibleField:
     def test_visible_false_when_sun_too_high(self, client, monkeypatch):
         _patch_astronomy(monkeypatch, alt_degrees=30.0)
         monkeypatch.setattr(
-            search, "_sun_altitude_degrees", MagicMock(return_value=0.0)
+            search, "_sun_altaz_degrees", MagicMock(return_value=(0.0, 0.0))
         )
         response = client.get(
             "/api/search", params={"name": "Vega", "coordinates": "Paris, France"}
@@ -546,7 +566,7 @@ class TestVisibleField:
     def test_visible_false_when_altitude_too_low(self, client, monkeypatch):
         _patch_astronomy(monkeypatch, alt_degrees=5.0)
         monkeypatch.setattr(
-            search, "_sun_altitude_degrees", MagicMock(return_value=-20.0)
+            search, "_sun_altaz_degrees", MagicMock(return_value=(-20.0, 0.0))
         )
         response = client.get(
             "/api/search", params={"name": "Vega", "coordinates": "Paris, France"}
@@ -556,7 +576,7 @@ class TestVisibleField:
     def test_visible_false_when_too_cloudy(self, client, monkeypatch):
         _patch_astronomy(monkeypatch, alt_degrees=30.0)
         monkeypatch.setattr(
-            search, "_sun_altitude_degrees", MagicMock(return_value=-20.0)
+            search, "_sun_altaz_degrees", MagicMock(return_value=(-20.0, 0.0))
         )
         monkeypatch.setattr(
             search, "_current_cloud_cover_pct", MagicMock(return_value=90.0)
@@ -565,6 +585,27 @@ class TestVisibleField:
             "/api/search", params={"name": "Vega", "coordinates": "Paris, France"}
         )
         assert response.json()["visible"] is False
+
+
+class TestEquipmentField:
+    """Tests for the ``equipment`` field returned by the search endpoint."""
+
+    @pytest.mark.parametrize(
+        ("name", "equipment"),
+        [
+            ("Vega", "naked_eye"),
+            ("Ganymede", "binoculars"),
+            ("Neptune", "binoculars"),
+            ("Pluto", "telescope"),
+            ("Sun", None),
+        ],
+    )
+    def test_reports_the_equipment_needed(self, client, monkeypatch, name, equipment):
+        _patch_astronomy(monkeypatch)
+        response = client.get(
+            "/api/search", params={"name": name, "coordinates": "Paris, France"}
+        )
+        assert response.json()["equipment"] == equipment
 
 
 class TestApparentMagnitudeField:
