@@ -1,0 +1,15 @@
+/* ── Weather credit ────────────────────────────────────────── */
+
+.weather-credit {
+    padding: 0.7rem 1.4rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.weather-credit a {
+    color: inherit;
+}
+
+.weather-credit a:hover {
+    color: var(--accent);
+}

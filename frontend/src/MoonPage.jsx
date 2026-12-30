@@ -1,5 +1,12 @@
 import { useState, useEffect } from 'react'
 import { fetchMoon } from './api'
+import EventTime from './EventTime'
+import LocationField from './LocationField'
+import { EMPTY_LOCATION, locationQuery, placeName } from './observerLocation'
+import './MoonPage.css'
+
+// Altitude and azimuth only mean something for a particular place.
+const LOCATION_FIELDS = ['altitude_degrees', 'azimuth_degrees']
 
 const FIELDS = [
     { key: 'ra_hours', label: 'Right Ascension', unit: 'h', icon: '↔' },
@@ -21,9 +28,12 @@ function formatValue(key, raw) {
 }
 
 /**
- * MoonPage displays the Moon's current position and phase data.
+ * MoonPage displays the Moon's current position and phase, plus its altitude
+ * and azimuth once the visitor chooses a location.
  */
 export default function MoonPage() {
+    const [location, setLocation] = useState(EMPTY_LOCATION)
+    const [observer, setObserver] = useState(null)
     const [moon, setMoon] = useState(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState(null)
@@ -33,7 +43,7 @@ export default function MoonPage() {
         setLoading(true)
         setError(null)
 
-        fetchMoon()
+        fetchMoon(observer && locationQuery(observer))
             .then((data) => {
                 if (!cancelled) {
                     setMoon(data)
@@ -50,10 +60,37 @@ export default function MoonPage() {
         return () => {
             cancelled = true
         }
-    }, [])
+    }, [observer])
+
+    function handleSubmit(event) {
+        event.preventDefault()
+        if (locationQuery(location)) setObserver(location)
+    }
+
+    // Without a location in the answer, any altitude and azimuth in it are
+    // for some other place.
+    const observed = Boolean(observer && moon?.location)
+    const fields = observed
+        ? FIELDS
+        : FIELDS.filter(({ key }) => !LOCATION_FIELDS.includes(key))
 
     return (
-        <>
+        <div className="moon-container">
+            <form className="moon-form" onSubmit={handleSubmit}>
+                <LocationField
+                    value={location}
+                    onChange={setLocation}
+                    onChoose={setObserver}
+                />
+                <button
+                    className="search-btn"
+                    type="submit"
+                    disabled={loading || !locationQuery(location)}
+                >
+                    Show
+                </button>
+            </form>
+
             {loading && (
                 <div className="state-card">
                     <div className="spinner" aria-label="Loading" />
@@ -76,15 +113,24 @@ export default function MoonPage() {
                         <div>
                             <h2 className="moon-title">The Moon</h2>
                             <p className="moon-timestamp">
-                                {moon.timestamp
-                                    ? new Date(moon.timestamp).toUTCString()
-                                    : 'Current position'}
+                                {moon.time ? (
+                                    <EventTime iso={moon.time} />
+                                ) : (
+                                    'Current position'
+                                )}
+                            </p>
+                            <p className="moon-timestamp">
+                                {observed
+                                    ? `Observed from ${placeName(observer, moon.location)}`
+                                    : observer
+                                      ? 'Altitude and azimuth are not available'
+                                      : 'Choose a location to see altitude and azimuth'}
                             </p>
                         </div>
                     </div>
 
                     <div className="data-grid">
-                        {FIELDS.map(({ key, label, unit, icon }) => (
+                        {fields.map(({ key, label, unit, icon }) => (
                             <div className="data-cell" key={key}>
                                 <span className="data-icon" aria-hidden="true">
                                     {icon}
@@ -99,6 +145,6 @@ export default function MoonPage() {
                     </div>
                 </div>
             )}
-        </>
+        </div>
     )
 }
