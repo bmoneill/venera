@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
-from . import openmeteo, visibility
+from . import moons, openmeteo, visibility
 from .geodata import ResolvedLocation
 from .location import resolve_location
 from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
@@ -57,6 +57,8 @@ def _identify_object(name: str) -> tuple[str, str]:
         return key.capitalize(), SOLAR_SYSTEM_BODIES[key][1]
     if key in NAMED_STARS:
         return key.title(), "Star"
+    if key in moons.MOONS:
+        return key.capitalize(), "Natural Satellite"
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"Celestial object '{name}' not found.",

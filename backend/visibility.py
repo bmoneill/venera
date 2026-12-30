@@ -21,7 +21,7 @@ from typing import Any, Optional
 import numpy as np
 from skyfield.api import Star, wgs84
 
-from . import astronomy, openmeteo
+from . import astronomy, moons, openmeteo
 from .geodata import ResolvedLocation
 from .openmeteo import HourlyForecast
 from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
@@ -88,8 +88,9 @@ def _resolve_target(key: str) -> tuple[object, str]:
 
     Returns:
         A tuple of ``(target, type_label)`` where ``target`` is either a
-        solar-system body from the loaded ephemeris or a :class:`Star`
-        built from the static named-star catalog.
+        solar-system body from the loaded ephemeris, a :class:`Star` built
+        from the static named-star catalog, or a planetary moon's
+        approximated position (see :mod:`backend.moons`).
 
     Raises:
         UnknownObjectError: If ``key`` is not a recognised object.
@@ -100,6 +101,8 @@ def _resolve_target(key: str) -> tuple[object, str]:
     if key in NAMED_STARS:
         ra_hours, dec_degrees, _distance_ly = NAMED_STARS[key]
         return Star(ra_hours=ra_hours, dec_degrees=dec_degrees), "Star"
+    if key in moons.MOONS:
+        return moons.moon_target(key), "Natural Satellite"
     raise UnknownObjectError(f"Celestial object '{key}' not found.")
 
 
