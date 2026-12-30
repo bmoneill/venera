@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# One deploy at a time, so that an older commit cannot overtake a newer one. A
+# running deploy is finished first; of those waiting, only the newest is kept.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
 jobs:
   # The checks already run for every push to main. Waiting for those runs, rather
   # than calling the workflows from here, avoids running each of them twice.
