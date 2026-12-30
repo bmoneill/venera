@@ -18,7 +18,7 @@ ERROR_LOGGER_NAME: str = "uvicorn.error"
 HTTP_CLIENT_LOGGER_NAME: str = "httpx2"
 
 
-class QueryStringFilter(logging.Filter):
+class QueryStringFilter(logging.Filter):  # pylint: disable=too-few-public-methods
     """Remove the query string from uvicorn access log records.
 
     Uvicorn passes ``(client, method, target, http_version, status)`` as
@@ -45,7 +45,7 @@ class QueryStringFilter(logging.Filter):
         return True
 
 
-class WebSocketFilter(logging.Filter):
+class WebSocketFilter(logging.Filter):  # pylint: disable=too-few-public-methods
     """Remove the query string from uvicorn's WebSocket request records.
 
     Venera has no WebSocket routes, but uvicorn still logs the target of

@@ -27,7 +27,7 @@ EPHEMERIS_FILE: str = "de421.bsp"
 #: How long to wait between attempts to load a missing ephemeris, in seconds.
 RETRY_INTERVAL_SECONDS: float = 60.0
 
-eph: Any = None
+eph: Any = None  # pylint: disable=invalid-name
 ts: Any = None  # pylint: disable=invalid-name
 
 

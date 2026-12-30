@@ -30,5 +30,4 @@ jobs:
           pip install -r backend/requirements.txt
       - name: Analysing the code with pylint
         run: |
-          export PYTHONPATH=$PYTHONPATH:./backend
-          pylint --fail-under=9.0 --ignore-patterns=".*test.*" $(git ls-files 'backend/*.py')
+          pylint --fail-on=E,F,W --fail-under=9.5 --ignore-patterns=".*test.*" $(git ls-files 'backend/*.py')
