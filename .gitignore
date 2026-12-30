@@ -12,13 +12,14 @@ build/
 *.egg-info/
 .eggs/
 *.db
-src/__main__.py
 .zed
-src/static/img
-pyrightconfig.json
-scripts/migrate*
 .DS_Store
+
+# Local database and ephemeris files. The leading slash keeps this from
+# matching the tracked backend/data directory.
+/data/
 
 # Raw GeoNames source dumps (multi-GB) -- see backend/scripts/import_geonames.py
 /allCountries.txt
+/allCountries.zip
 /admin1CodesASCII.txt
