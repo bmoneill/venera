@@ -24,7 +24,7 @@ point.
 """
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path  # pylint: disable=unused-import  # used in annotations
 from typing import Callable, Iterable, Iterator, Optional
 
 from sqlalchemy import insert

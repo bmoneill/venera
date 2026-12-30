@@ -1,5 +1,6 @@
 """Tests for the Open-Meteo API client (``backend.openmeteo``)."""
 
+import traceback
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock
@@ -45,7 +46,6 @@ HOURLY_PAYLOAD = {
     "hourly": {
         "time": ["2024-06-01T00:00", "2024-06-01T01:00", "2024-06-01T02:00"],
         "cloud_cover": [10.0, 50.0, 90.0],
-        "precipitation_probability": [0.0, 5.0, 40.0],
         "weather_code": [0, 2, 61],
     }
 }
@@ -114,6 +114,28 @@ class TestFetchCurrentWeather:
         assert "48.8566" not in str(excinfo.value)
         assert "http" not in str(excinfo.value)
 
+    @pytest.mark.parametrize("status_code, reason", [(429, "429"), (None, "Connect")])
+    def test_failure_is_logged_without_coordinates(
+        self, monkeypatch, caplog, status_code, reason
+    ):
+        """Neither the log line nor a traceback may quote the request URL."""
+        latitude = 48.8566
+        request = openmeteo.httpx.Request(
+            "GET", openmeteo.FORECAST_URL, params={"latitude": latitude}
+        )
+        if status_code is None:
+            error = openmeteo.httpx.ConnectError(str(request.url), request=request)
+            mock_get = MagicMock(side_effect=error)
+        else:
+            response = openmeteo.httpx.Response(status_code, request=request)
+            mock_get = MagicMock(return_value=response)
+        monkeypatch.setattr(openmeteo.httpx, "get", mock_get)
+        with pytest.raises(openmeteo.WeatherServiceError) as excinfo:
+            openmeteo.fetch_current_weather(latitude, 2.3522)
+        assert reason in caplog.text
+        assert str(latitude) not in caplog.text
+        assert str(latitude) not in "".join(traceback.format_exception(excinfo.value))
+
     def test_raises_on_non_json_response(self, monkeypatch):
         request = openmeteo.httpx.Request("GET", openmeteo.FORECAST_URL)
         response = openmeteo.httpx.Response(200, text="<html>", request=request)
@@ -148,6 +170,30 @@ class TestFetchHourlyForecast:
         assert forecast.cloud_cover_pct == [10.0, 50.0, 90.0]
         assert forecast.weather_code == [0, 2, 61]
 
+    def test_null_samples_do_not_discard_the_forecast(self, monkeypatch):
+        payload = {
+            "hourly": {
+                "time": ["2024-06-01T00:00", "2024-06-01T01:00"],
+                "cloud_cover": [None, 50.0],
+                "weather_code": [0, None],
+            }
+        }
+        monkeypatch.setattr(
+            openmeteo.httpx, "get", MagicMock(return_value=_fake_response(payload))
+        )
+        forecast = openmeteo.fetch_hourly_forecast(48.8566, 2.3522)
+        assert forecast.cloud_cover_at(forecast.times[0]) is None
+        assert forecast.weather_code_at(forecast.times[0]) == 0
+        assert forecast.cloud_cover_at(forecast.times[1]) == pytest.approx(50.0)
+        assert forecast.weather_code_at(forecast.times[1]) is None
+
+    def test_requests_only_the_fields_it_uses(self, monkeypatch):
+        mock_get = MagicMock(return_value=_fake_response(HOURLY_PAYLOAD))
+        monkeypatch.setattr(openmeteo.httpx, "get", mock_get)
+        openmeteo.fetch_hourly_forecast(48.8566, 2.3522)
+        _, kwargs = mock_get.call_args
+        assert kwargs["params"]["hourly"] == "cloud_cover,weather_code"
+
     def test_clamps_days_to_max_forecast_days(self, monkeypatch):
         mock_get = MagicMock(return_value=_fake_response(HOURLY_PAYLOAD))
         monkeypatch.setattr(openmeteo.httpx, "get", mock_get)
@@ -178,7 +224,6 @@ class TestHourlyForecastLookups:
             datetime(2024, 1, 1, 2, 0, tzinfo=timezone.utc),
         ],
         cloud_cover_pct=[10.0, 50.0, 90.0],
-        precipitation_probability_pct=[0.0, 5.0, 40.0],
         weather_code=[0, 2, 61],
     )
 
@@ -202,7 +247,6 @@ class TestHourlyForecastLookups:
         empty = openmeteo.HourlyForecast(
             times=[],
             cloud_cover_pct=[],
-            precipitation_probability_pct=[],
             weather_code=[],
         )
         assert empty.cloud_cover_at(datetime(2024, 1, 1, tzinfo=timezone.utc)) is None
