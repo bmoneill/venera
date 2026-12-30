@@ -1,13 +1,12 @@
-"""Best-time-to-view recommendation engine.
+"""When-to-view recommendation engine.
 
 Given a celestial object and an observer's resolved location, this module
-searches a bounded future time window to find the soonest moment the
-object will be in "clear view": comfortably above the horizon, with the
-sky dark enough that the object is genuinely visible to the naked eye.
+searches a bounded future time window for moments when the object will be
+in "clear view", as defined in :mod:`backend.visibility_rules`. It can
+report the soonest such moment, the most favorable one, or both.
 
-The Sun is a special case: since it can only be observed during
-daylight, "clear view" for the Sun means it is well above the horizon,
-rather than requiring a dark sky.
+Objects that need binoculars or a telescope are searched for in the same
+way, and each moment says what equipment is needed.
 
 This module has no FastAPI/HTTP dependencies. The ``/api/viewrec`` router
 in :mod:`backend.viewrec` is responsible for translating its exceptions
@@ -16,41 +15,37 @@ into HTTP responses.
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Optional
+from functools import cached_property
+from typing import Any, NamedTuple, Optional
 
 import numpy as np
 from skyfield.api import Star, wgs84
 
 from . import astronomy, moons, openmeteo
 from .geodata import ResolvedLocation
+from .magnitudes import SUN_MAGNITUDE_AT_1AU, apparent_magnitude
 from .openmeteo import HourlyForecast
 from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
+from .visibility_rules import (
+    MAX_SUN_ALTITUDE_FAINT_DEGREES,
+    MIN_ALTITUDE_DEGREES,
+    Equipment,
+    clear_view_mask,
+    cloud_cover_mask,
+    dark_sky_mask,
+    required_equipment,
+)
 
 # ---------------------------------------------------------------------------
-# Visibility thresholds
+# Search window
 # ---------------------------------------------------------------------------
-
-#: Minimum altitude (degrees) above the horizon for an object to be
-#: considered in "clear view". Objects lower than this are typically
-#: obscured by horizon haze, trees, or buildings.
-MIN_OBJECT_ALTITUDE_DEGREES: float = 15.0
-
-#: Sun altitude (degrees) at or below which the sky is considered dark
-#: enough for stargazing (roughly nautical twilight).
-MAX_SUN_ALTITUDE_FOR_DARKNESS_DEGREES: float = -12.0
-
-#: Minimum Sun altitude (degrees) for the Sun *itself* to be in clear view.
-MIN_SUN_ALTITUDE_DEGREES: float = 10.0
-
-#: Maximum total cloud cover (percentage) for the sky to be considered
-#: clear enough for naked-eye viewing. Only applied when an
-#: :class:`~backend.openmeteo.HourlyForecast` is supplied to
-#: :func:`find_next_viewing_window`.
-MAX_CLOUD_COVER_FOR_CLEAR_SKY_PERCENT: float = 50.0
 
 #: How far into the future to search, and at what resolution, by default.
 DEFAULT_SEARCH_WINDOW_DAYS: float = 14.0
 DEFAULT_STEP_MINUTES: float = 5.0
+
+#: Minimum altitude (degrees) of the moments that a search returns.
+MIN_OBJECT_ALTITUDE_DEGREES: float = MIN_ALTITUDE_DEGREES
 
 #: Safety cap on the number of sampled time points, regardless of the
 #: requested window/step, to bound computation time per request.
@@ -70,6 +65,12 @@ class ViewingMoment:
         altitude_degrees: The object's altitude above the horizon.
         azimuth_degrees: The object's azimuth (compass bearing).
         sun_altitude_degrees: The Sun's altitude at that same moment.
+        cloud_cover_pct: The forecast total cloud cover, as a percentage,
+            if a forecast covers the moment.
+        weather_description: A short description of the forecast sky
+            conditions, if a forecast covers the moment.
+        equipment: The least equipment needed to see the object, or
+            ``None`` for the Sun.
     """
 
     time: datetime
@@ -78,6 +79,64 @@ class ViewingMoment:
     sun_altitude_degrees: float
     cloud_cover_pct: Optional[float] = None
     weather_description: Optional[str] = None
+    equipment: Optional[Equipment] = None
+
+
+class ViewingMoments(NamedTuple):
+    """The moments worth reporting from one search window.
+
+    Attributes:
+        soonest: The first moment in clear view, or ``None`` if there is
+            none in the window.
+        best: The moment in clear view at which the object is highest, or
+            ``None`` if there is none in the window. See
+            :func:`find_viewing_moments` for how daylight is treated.
+    """
+
+    soonest: Optional[ViewingMoment]
+    best: Optional[ViewingMoment]
+
+
+@dataclass(frozen=True)
+class SkySample:
+    """The parts of a sampled sky that are the same for every object.
+
+    Computing these takes longer than observing an object, so callers that
+    look for several objects should share one sample.
+
+    Attributes:
+        times: The Skyfield time array that was sampled.
+        observer_at_times: The observer's Skyfield position at ``times``.
+        sun_altitude_degrees: The Sun's altitude at each time.
+        sun_azimuth_degrees: The Sun's azimuth at each time.
+    """
+
+    times: Any
+    observer_at_times: Any
+    sun_altitude_degrees: np.ndarray
+    sun_azimuth_degrees: np.ndarray
+
+    @cached_property
+    def timestamps(self) -> np.ndarray:
+        """The sampled times, as POSIX timestamps in seconds."""
+        return _timestamps(self.times.utc_datetime())
+
+
+@dataclass(frozen=True)
+class _ObjectSample:
+    """An object's position and brightness at each time of a sky sample.
+
+    Attributes:
+        key: Lowercase name of the object.
+        altitude_degrees: The object's altitude at each time.
+        azimuth_degrees: The object's azimuth at each time.
+        magnitude: The object's apparent magnitude at each time.
+    """
+
+    key: str
+    altitude_degrees: np.ndarray
+    azimuth_degrees: np.ndarray
+    magnitude: np.ndarray
 
 
 def _resolve_target(key: str) -> tuple[object, str]:
@@ -106,50 +165,33 @@ def _resolve_target(key: str) -> tuple[object, str]:
     raise UnknownObjectError(f"Celestial object '{key}' not found.")
 
 
-def _cloud_cover_acceptable(forecast: HourlyForecast, when: datetime) -> bool:
-    """Check whether the forecast cloud cover at ``when`` permits a clear view.
-
-    Sample times outside the forecast's coverage are treated as
-    acceptable, since there is no data to judge them by.
+def _timestamps(moments: Any) -> np.ndarray:
+    """Convert datetimes to POSIX timestamps.
 
     Args:
-        forecast: The hourly cloud-cover forecast to consult.
-        when: The UTC moment to check.
+        moments: An iterable of timezone-aware datetimes.
 
     Returns:
-        ``True`` if the cloud cover is unknown or at/below
-        :data:`MAX_CLOUD_COVER_FOR_CLEAR_SKY_PERCENT`.
+        An array of timestamps, in seconds.
     """
-    cloud_cover_pct = forecast.cloud_cover_at(when)
-    if cloud_cover_pct is None:
-        return True
-    return cloud_cover_pct <= MAX_CLOUD_COVER_FOR_CLEAR_SKY_PERCENT
+    return np.array([moment.timestamp() for moment in moments], dtype=float)
 
 
-def _sample_target(
-    key: str,
+def sample_sky(
     location: ResolvedLocation,
-    search_window_days: float,
-    step_minutes: float,
-) -> tuple[Any, np.ndarray, np.ndarray, np.ndarray]:
-    """Sample a target's altitude/azimuth and the Sun's altitude over time.
+    search_window_days: float = DEFAULT_SEARCH_WINDOW_DAYS,
+    step_minutes: float = DEFAULT_STEP_MINUTES,
+) -> SkySample:
+    """Sample the observer's sky at regular intervals, starting now.
 
     Args:
-        key: Lowercase, stripped celestial object name.
         location: The observer's resolved location.
         search_window_days: How many days into the future to sample.
         step_minutes: The sampling resolution, in minutes.
 
     Returns:
-        A tuple ``(times, target_alt_deg, target_az_deg, sun_alt_deg)``,
-        where ``times`` is the Skyfield time array used for sampling and
-        the remaining elements are equal-length NumPy arrays of degrees.
-
-    Raises:
-        UnknownObjectError: If ``key`` is not a recognised object.
+        The :class:`SkySample` for the window.
     """
-    target, _type_label = _resolve_target(key)
-
     earth = astronomy.eph["earth"]
     sun = astronomy.eph["sun"]
     observer = earth + wgs84.latlon(location.latitude, location.longitude)
@@ -163,62 +205,71 @@ def _sample_target(
     times = astronomy.ts.linspace(t0, t1, num_points)
 
     observer_at_times = observer.at(times)
+    sun_alt, sun_az, _ = observer_at_times.observe(sun).apparent().altaz()
 
-    target_alt, target_az, _ = observer_at_times.observe(target).apparent().altaz()
-    sun_alt, _sun_az, _ = observer_at_times.observe(sun).apparent().altaz()
-
-    return (
-        times,
-        np.asarray(target_alt.degrees),
-        np.asarray(target_az.degrees),
-        np.asarray(sun_alt.degrees),
+    return SkySample(
+        times=times,
+        observer_at_times=observer_at_times,
+        sun_altitude_degrees=np.asarray(sun_alt.degrees),
+        sun_azimuth_degrees=np.asarray(sun_az.degrees),
     )
 
 
-def _clear_view_mask(
-    key: str, alt_deg: np.ndarray, sun_alt_deg: np.ndarray
-) -> np.ndarray:
-    """Build a boolean mask of samples satisfying the clear-view criteria.
+def _forecast_mask(sky: SkySample, forecast: HourlyForecast) -> np.ndarray:
+    """Check which samples have a clear enough sky in the forecast.
+
+    Each sample uses the forecast hour nearest to it, in the same way as
+    :meth:`~backend.openmeteo.HourlyForecast.cloud_cover_at`. Samples
+    outside the forecast's coverage are treated as acceptable, since there
+    is no data to judge them by.
+
+    Args:
+        sky: The sampled sky.
+        forecast: The hourly cloud-cover forecast to consult.
+
+    Returns:
+        A boolean array, ``True`` where the cloud cover is acceptable.
+    """
+    samples = sky.timestamps
+    if not forecast.times:
+        return np.ones(samples.shape, dtype=bool)
+    hours = _timestamps(forecast.times)
+
+    after = np.clip(np.searchsorted(hours, samples), 0, len(hours) - 1)
+    before = np.maximum(after - 1, 0)
+    nearest = np.where(samples - hours[before] <= hours[after] - samples, before, after)
+    covered = (samples >= hours[0]) & (samples <= hours[-1])
+    cloud_cover_pct = np.asarray(forecast.cloud_cover_pct, dtype=float)
+    return cloud_cover_mask(np.where(covered, cloud_cover_pct[nearest], np.nan))
+
+
+def _observe(key: str, sky: SkySample) -> _ObjectSample:
+    """Sample an object's position and brightness over a sampled sky.
 
     Args:
         key: Lowercase, stripped celestial object name.
-        alt_deg: The target's sampled altitudes, in degrees.
-        sun_alt_deg: The Sun's sampled altitudes, in degrees.
+        sky: The sampled sky.
 
     Returns:
-        A boolean array, ``True`` where the object is in clear view.
+        The :class:`_ObjectSample` at the times of ``sky``.
+
+    Raises:
+        UnknownObjectError: If ``key`` is not a recognised object.
     """
+    target, _type_label = _resolve_target(key)
+    magnitude: Any
     if key == "sun":
-        return sun_alt_deg >= MIN_SUN_ALTITUDE_DEGREES
-    return (alt_deg >= MIN_OBJECT_ALTITUDE_DEGREES) & (
-        sun_alt_deg <= MAX_SUN_ALTITUDE_FOR_DARKNESS_DEGREES
+        altitude, azimuth = sky.sun_altitude_degrees, sky.sun_azimuth_degrees
+        magnitude = SUN_MAGNITUDE_AT_1AU
+    else:
+        apparent = sky.observer_at_times.observe(target).apparent()
+        target_alt, target_az, _ = apparent.altaz()
+        altitude = np.asarray(target_alt.degrees)
+        azimuth = np.asarray(target_az.degrees)
+        magnitude = apparent_magnitude(key, apparent, astronomy.eph["sun"])
+    return _ObjectSample(
+        key, altitude, azimuth, np.broadcast_to(magnitude, altitude.shape)
     )
-
-
-def _weather_mask(
-    mask: np.ndarray, times: Any, weather_forecast: Optional[HourlyForecast]
-) -> np.ndarray:
-    """Narrow a clear-view mask further by forecast cloud cover, if supplied.
-
-    Args:
-        mask: The existing boolean clear-view mask.
-        times: The Skyfield time array the mask was computed over.
-        weather_forecast: An optional hourly cloud-cover forecast. If
-            ``None``, ``mask`` is returned unchanged.
-
-    Returns:
-        A boolean array, ``True`` where the sample is both in clear view
-        and (when a forecast is available) not overcast.
-    """
-    if weather_forecast is None:
-        return mask
-    cloud_ok = np.array(
-        [
-            _cloud_cover_acceptable(weather_forecast, times[i].utc_datetime())
-            for i in range(len(mask))
-        ]
-    )
-    return mask & cloud_ok
 
 
 def _weather_fields(
@@ -246,6 +297,95 @@ def _weather_fields(
     return cloud_cover_pct, weather_description
 
 
+def _moment_at(
+    index: int,
+    sample: _ObjectSample,
+    sky: SkySample,
+    weather_forecast: Optional[HourlyForecast],
+) -> ViewingMoment:
+    """Describe one of the sampled moments.
+
+    Args:
+        index: The index of the moment in the samples.
+        sample: The sampled object.
+        sky: The sampled sky.
+        weather_forecast: An optional hourly cloud-cover forecast.
+
+    Returns:
+        The :class:`ViewingMoment` for the object.
+    """
+    moment_time = sky.times[index].utc_datetime()
+    cloud_cover_pct, weather_description = _weather_fields(
+        moment_time, weather_forecast
+    )
+    return ViewingMoment(
+        time=moment_time,
+        altitude_degrees=round(float(sample.altitude_degrees[index]), 2),
+        azimuth_degrees=round(float(sample.azimuth_degrees[index]), 2),
+        sun_altitude_degrees=round(float(sky.sun_altitude_degrees[index]), 2),
+        cloud_cover_pct=cloud_cover_pct,
+        weather_description=weather_description,
+        equipment=required_equipment(sample.key, float(sample.magnitude[index])),
+    )
+
+
+def find_viewing_moments(
+    name: str,
+    sky: SkySample,
+    weather_forecast: Optional[HourlyForecast] = None,
+) -> ViewingMoments:
+    """Find the soonest and the best time to see an object.
+
+    Both come from the same sampled sky, out of the moments at which the
+    object is in clear view (see :mod:`backend.visibility_rules`).
+
+    The best moment is the one with the greatest altitude in a fully dark
+    sky, since even objects bright enough for twilight or daylight are
+    easier to see then. If there is no such moment, twilight comes next,
+    and daylight last.
+
+    When ``weather_forecast`` is supplied, moments that are forecast to be
+    too cloudy are left out. Sample times outside the forecast's coverage
+    are not left out on cloud-cover grounds (there is simply no data to
+    judge them by).
+
+    Args:
+        name: Case-insensitive object name (e.g. ``"Mars"``, ``"Sirius"``).
+        sky: The observer's sampled sky (see :func:`sample_sky`).
+        weather_forecast: An optional hourly cloud-cover forecast for the
+            observer's location.
+
+    Returns:
+        The :class:`ViewingMoments` found in the sampled window.
+
+    Raises:
+        UnknownObjectError: If ``name`` is not a recognised celestial
+            object.
+    """
+    sample = _observe(name.strip().lower(), sky)
+    sun_altitude = sky.sun_altitude_degrees
+
+    mask = clear_view_mask(
+        sample.key,
+        (sample.altitude_degrees, sample.azimuth_degrees),
+        (sun_altitude, sky.sun_azimuth_degrees),
+        sample.magnitude,
+    )
+    if weather_forecast is not None:
+        mask = mask & _forecast_mask(sky, weather_forecast)
+    if not mask.any():
+        return ViewingMoments(soonest=None, best=None)
+
+    fully_dark = mask & (sun_altitude <= MAX_SUN_ALTITUDE_FAINT_DEGREES)
+    dark_enough = mask & dark_sky_mask(sun_altitude, sample.magnitude)
+    preferred = next(m for m in (fully_dark, dark_enough, mask) if m.any())
+    best_index = np.argmax(np.where(preferred, sample.altitude_degrees, -np.inf))
+    return ViewingMoments(
+        soonest=_moment_at(int(np.argmax(mask)), sample, sky, weather_forecast),
+        best=_moment_at(int(best_index), sample, sky, weather_forecast),
+    )
+
+
 def find_next_viewing_window(
     name: str,
     location: ResolvedLocation,
@@ -254,21 +394,6 @@ def find_next_viewing_window(
     weather_forecast: Optional[HourlyForecast] = None,
 ) -> Optional[ViewingMoment]:
     """Find the soonest time an object will be in clear view for an observer.
-
-    Samples the sky at regular intervals over the requested window,
-    starting now, and returns the first moment at which the object clears
-    :data:`MIN_OBJECT_ALTITUDE_DEGREES` while the sky is dark enough (Sun
-    at or below :data:`MAX_SUN_ALTITUDE_FOR_DARKNESS_DEGREES`). The Sun
-    itself is treated specially: it is "in clear view" once it rises
-    above :data:`MIN_SUN_ALTITUDE_DEGREES`, since it can only be observed
-    during daylight.
-
-    When ``weather_forecast`` is supplied, moments where the forecast
-    cloud cover exceeds :data:`MAX_CLOUD_COVER_FOR_CLEAR_SKY_PERCENT` are
-    also excluded, since clouds would obscure the object regardless of
-    its position in the sky. Sample times outside the forecast's
-    coverage are not excluded on cloud-cover grounds (there is simply no
-    data to judge them by).
 
     Args:
         name: Case-insensitive object name (e.g. ``"Mars"``, ``"Sirius"``).
@@ -279,40 +404,15 @@ def find_next_viewing_window(
             ``location``, used to skip moments with an overcast sky.
 
     Returns:
-        The soonest :class:`ViewingMoment` satisfying the visibility
-        criteria, or ``None`` if no such moment is found within the
-        search window.
+        The soonest :class:`ViewingMoment` found by
+        :func:`find_viewing_moments`, or ``None`` if there is none.
 
     Raises:
         UnknownObjectError: If ``name`` is not a recognised celestial
             object.
     """
-    key = name.strip().lower()
-    times, alt_deg, az_deg, sun_alt_deg = _sample_target(
-        key, location, search_window_days, step_minutes
-    )
-
-    mask = _clear_view_mask(key, alt_deg, sun_alt_deg)
-    mask = _weather_mask(mask, times, weather_forecast)
-
-    indices = np.nonzero(mask)[0]
-    if indices.size == 0:
-        return None
-
-    idx = int(indices[0])
-    moment_time = times[idx].utc_datetime()
-    cloud_cover_pct, weather_description = _weather_fields(
-        moment_time, weather_forecast
-    )
-
-    return ViewingMoment(
-        time=moment_time,
-        altitude_degrees=round(float(alt_deg[idx]), 2),
-        azimuth_degrees=round(float(az_deg[idx]), 2),
-        sun_altitude_degrees=round(float(sun_alt_deg[idx]), 2),
-        cloud_cover_pct=cloud_cover_pct,
-        weather_description=weather_description,
-    )
+    sky = sample_sky(location, search_window_days, step_minutes)
+    return find_viewing_moments(name, sky, weather_forecast).soonest
 
 
 def find_best_viewing_moment(
@@ -324,17 +424,8 @@ def find_best_viewing_moment(
 ) -> Optional[ViewingMoment]:
     """Find the single best (highest-altitude) clear-view moment for an object.
 
-    Unlike :func:`find_next_viewing_window`, which returns the *soonest*
-    qualifying moment, this returns the moment with the greatest altitude
-    among all qualifying samples in the window. This is intended for
-    calendar-style "best night to view X this month" summaries (see
-    :mod:`backend.calendar_events`), where the soonest moment is less
-    useful than the most favorable one.
-
-    When ``weather_forecast`` is supplied, moments where the forecast
-    cloud cover exceeds :data:`MAX_CLOUD_COVER_FOR_CLEAR_SKY_PERCENT` are
-    excluded from consideration, the same as in
-    :func:`find_next_viewing_window`.
+    To look for several objects, call :func:`find_viewing_moments` with a
+    shared sky instead.
 
     Args:
         name: Case-insensitive object name (e.g. ``"Mars"``, ``"Sirius"``).
@@ -345,37 +436,12 @@ def find_best_viewing_moment(
             ``location``, used to skip moments with an overcast sky.
 
     Returns:
-        The best :class:`ViewingMoment` satisfying the visibility
-        criteria, or ``None`` if no such moment is found within the
-        search window.
+        The best :class:`ViewingMoment` found by
+        :func:`find_viewing_moments`, or ``None`` if there is none.
 
     Raises:
         UnknownObjectError: If ``name`` is not a recognised celestial
             object.
     """
-    key = name.strip().lower()
-    times, alt_deg, az_deg, sun_alt_deg = _sample_target(
-        key, location, search_window_days, step_minutes
-    )
-
-    mask = _clear_view_mask(key, alt_deg, sun_alt_deg)
-    mask = _weather_mask(mask, times, weather_forecast)
-
-    indices = np.nonzero(mask)[0]
-    if indices.size == 0:
-        return None
-
-    idx = int(indices[np.argmax(alt_deg[indices])])
-    moment_time = times[idx].utc_datetime()
-    cloud_cover_pct, weather_description = _weather_fields(
-        moment_time, weather_forecast
-    )
-
-    return ViewingMoment(
-        time=moment_time,
-        altitude_degrees=round(float(alt_deg[idx]), 2),
-        azimuth_degrees=round(float(az_deg[idx]), 2),
-        sun_altitude_degrees=round(float(sun_alt_deg[idx]), 2),
-        cloud_cover_pct=cloud_cover_pct,
-        weather_description=weather_description,
-    )
+    sky = sample_sky(location, search_window_days, step_minutes)
+    return find_viewing_moments(name, sky, weather_forecast).best
