@@ -37,8 +37,13 @@ from .models import Municipality as MunicipalityRow
 #: GeoNames feature codes (all feature class "P") that are excluded by
 #: default: "sections" of a populated place (basically neighborhoods,
 #: not independently-locatable places), sub-city/village localities too
-#: minor to be a useful search result, and abandoned/historical places.
-DEFAULT_EXCLUDED_FEATURE_CODES: frozenset[str] = frozenset({"PPLX", "PPLL", "PPLQ"})
+#: minor to be a useful search result, and places that no longer exist:
+#: abandoned (PPLQ), historical (PPLH), and destroyed (PPLW) places, and
+#: historical capitals (PPLCH). See https://www.geonames.org/export/codes.html
+#: for the full list.
+DEFAULT_EXCLUDED_FEATURE_CODES: frozenset[str] = frozenset(
+    {"PPLX", "PPLL", "PPLQ", "PPLH", "PPLW", "PPLCH"}
+)
 
 #: Number of rows buffered in memory before each bulk ``INSERT``.
 DEFAULT_BATCH_SIZE: int = 20_000
