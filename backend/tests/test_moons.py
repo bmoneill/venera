@@ -1,6 +1,7 @@
 """Tests for :mod:`backend.moons` and its wiring into the search endpoints."""
 
 import math
+from dataclasses import replace
 
 from backend.moons import MOONS, orbital_offset_km, solve_kepler_equation
 from backend.tests.test_search import _patch_astronomy
@@ -53,22 +54,15 @@ class TestOrbitalOffsetKm:
                     f"{elements.semi_major_axis_km}, e={elements.eccentricity}"
                 )
 
-    def test_zero_inclination_moons_are_perpendicular_to_the_pole(self):
-        """Moons with 0 deg inclination should orbit exactly in the Laplace plane.
+    def test_uninclined_orbits_are_perpendicular_to_the_pole(self):
+        """Without inclination, every moon should stay in its Laplace plane.
 
-        For those moons, the offset vector must always be perpendicular to
-        the Laplace-plane pole direction -- a good correctness check on the
+        The offset vector must then always be perpendicular to the
+        Laplace-plane pole direction -- a good correctness check on the
         rotation-matrix construction in ``orbital_offset_km``.
         """
-        zero_inclination_moons = [
-            key
-            for key, elements in MOONS.items()
-            if elements.inclination_degrees == 0.0
-        ]
-        assert zero_inclination_moons, "expected at least one zero-inclination moon"
-
-        for key in zero_inclination_moons:
-            elements = MOONS[key]
+        for key, moon in MOONS.items():
+            elements = replace(moon, inclination_degrees=0.0)
             pole_ra = math.radians(elements.pole_ra_degrees)
             pole_dec = math.radians(elements.pole_dec_degrees)
             pole_hat = (
