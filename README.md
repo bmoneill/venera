@@ -1,5 +1,6 @@
 <div align="center">
-    <h3><b>Venera</b></h3>
+    <h1><b><a href="https://venera.sh">Venera</a></b></h1>
+    <p>Track and plan stargazing and astrophotography sessions with real-time astronomical and weather data.</p>
     <a href="https://github.com/bmoneill/venera/actions/workflows/bandit.yml">
         <img alt="Bandit Status" src="https://github.com/bmoneill/venera/actions/workflows/bandit.yml/badge.svg?branch=main" />
     </a>
@@ -17,6 +18,8 @@
     </a>
 </div>
 
+![The Moon page, showing the Moon's position and phase as seen from Paris](docs/screenshot.png)
+
 ## Table of contents
 
 - [Overview](#overview)
@@ -30,10 +33,8 @@
 
 ## Overview
 
-Venera is a web application for tracking and planning stargazing and
-astrophotography sessions. It uses real-time astronomical and weather data to
-show when celestial objects can be seen from a chosen location. A live version
-runs at [venera.sh](https://venera.sh).
+Venera is a web application that shows when celestial objects can be seen from a
+chosen location. A live version runs at [venera.sh](https://venera.sh).
 
 Venera is written using a FastAPI backend and a React frontend. The backend is
 responsible for fetching and processing astronomical and weather data, utilizing
@@ -92,7 +93,7 @@ Venera utilizes the following external data sources:
   celestial object and event data (automatically fetched and used by skyfield).
 - [GeoNames](https://www.geonames.org/) for location data. Only a small sample
   of places is included. To get the rest, see
-  [Importing GeoNames data](#importing-geonames-data).
+  [Importing GeoNames data](docs/configuration.md#importing-geonames-data).
 
 ### Production deployment
 
@@ -149,39 +150,11 @@ npm run dev
 The web app is then at <http://localhost:5173>. The development server sends
 requests for `/api` to the backend on port 8000.
 
-### Importing GeoNames data
-
-On first start, the backend fills the database with a small sample of places.
-The import script skips a database that already has places in it, so pass
-`--replace` to swap the sample for the GeoNames data. Stop the backend first:
-
-```shell
-curl -o data/allCountries.zip https://download.geonames.org/export/dump/allCountries.zip
-curl -o data/admin1CodesASCII.txt https://download.geonames.org/export/dump/admin1CodesASCII.txt
-unzip data/allCountries.zip -d data
-python -m backend.scripts.import_geonames \
-  --all-countries data/allCountries.txt \
-  --admin1-codes data/admin1CodesASCII.txt \
-  --replace
-```
-
-The download is about 400 MB and unzips to about 1.8 GB. The dump files can be
-deleted afterwards. To import into a deployed database, follow
-[the steps in `deploy/README.md`](deploy/README.md#importing-the-geonames-gazetteer).
-
 ### Configuration
 
-The backend reads these environment variables:
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `DATABASE_URL` | SQLAlchemy URL of the SQLite database | `data/venera.db` in the repository root |
-| `EPHEMERIS_DIR` | Directory for the ephemeris, downloaded if missing | `data` in the repository root |
-| `ALLOWED_ORIGINS` | Comma-separated origins allowed by CORS | `http://localhost:3000,http://localhost:5173` |
-
-In the Docker image, the database is in `/app/data` and the ephemeris is included
-in `/opt/ephemeris`. If you set `DATABASE_URL`, set it for a single command
-instead of exporting it. Otherwise the tests would use your development database.
+The backend is configured with environment variables. See
+[Configuration and location data](docs/configuration.md) for these and for
+importing the full set of GeoNames places.
 
 ### API documentation
 
