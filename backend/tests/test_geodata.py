@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from backend import geodata
 from backend.database import Base
 from backend.models import Municipality as MunicipalityRow
+from backend.spelling import fold_ascii
 
 SAMPLE_CSV = textwrap.dedent("""\
     name,territory,country,latitude,longitude
@@ -145,14 +146,14 @@ class TestSeedMunicipalitiesFromCsv:
 
 class TestFoldAscii:
     def test_lowercases(self):
-        assert geodata.fold_ascii("PARIS") == "paris"
+        assert fold_ascii("PARIS") == "paris"
 
     def test_strips_latin_diacritics(self):
-        assert geodata.fold_ascii("K\u00f6ln") == "koln"
-        assert geodata.fold_ascii("S\u00e3o Paulo") == "sao paulo"
+        assert fold_ascii("K\u00f6ln") == "koln"
+        assert fold_ascii("S\u00e3o Paulo") == "sao paulo"
 
     def test_plain_ascii_is_unchanged_besides_case(self):
-        assert geodata.fold_ascii("New York") == "new york"
+        assert fold_ascii("New York") == "new york"
 
 
 # ---------------------------------------------------------------------------
@@ -609,6 +610,47 @@ class TestAmbiguousMunicipalityError:
         matches = [self._make_municipality(i) for i in range(50)]
         error = geodata.AmbiguousMunicipalityError(matches)
         assert error.matches == matches
+
+
+# ---------------------------------------------------------------------------
+# Punctuation that keyboards and word processors substitute
+# ---------------------------------------------------------------------------
+
+PUNCTUATION_CSV = textwrap.dedent("""\
+    name,territory,country,latitude,longitude
+    L'Aquila,Abruzzo,Italy,42.3498,13.3995
+    Saint-Denis,Île-de-France,France,48.9362,2.3574
+    Mas d’Alins,Catalonia,Spain,41.0,1.0
+    Ø’Test,Nordland,Norway,67.0,14.0
+    """)
+
+
+class TestTypographicPunctuation:
+    """Names are found whichever apostrophe or dash was typed."""
+
+    @pytest.mark.parametrize(
+        "typed,name",
+        [
+            ("L’Aquila", "L'Aquila"),
+            ("L‘Aquila", "L'Aquila"),
+            ("Lʼaquila", "L'Aquila"),
+            ("Saint–Denis", "Saint-Denis"),
+            ("Mas d'Alins", "Mas d’Alins"),
+            ("Mas d’Alins", "Mas d’Alins"),
+            # Typed as stored, with a letter that is also transliterated.
+            ("Ø’Test", "Ø’Test"),
+        ],
+    )
+    def test_finds_and_suggests(self, make_gazetteer, typed, name):
+        gazetteer = make_gazetteer(PUNCTUATION_CSV)
+        assert [m.name for m in gazetteer.find(typed)] == [name]
+        assert [m.name for m in gazetteer.suggest(typed)] == [name]
+        assert [m.name for m in gazetteer.suggest(typed[:-2])] == [name]
+
+    def test_resolves_a_qualified_name(self, make_gazetteer):
+        gazetteer = make_gazetteer(PUNCTUATION_CSV)
+        resolved = geodata.resolve_coordinates("L’Aquila, Italy", gazetteer)
+        assert resolved.label == "L'Aquila, Abruzzo, Italy"
 
 
 # ---------------------------------------------------------------------------

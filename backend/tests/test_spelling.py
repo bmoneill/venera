@@ -2,7 +2,12 @@
 
 import pytest
 
-from backend.spelling import MAX_SEARCH_KEYS, normalize_qualifier, search_keys
+from backend.spelling import (
+    MAX_SEARCH_KEYS,
+    normalize_qualifier,
+    query_keys,
+    search_keys,
+)
 
 
 class TestSearchKeys:
@@ -39,3 +44,18 @@ class TestSearchKeys:
 )
 def test_normalize_qualifier(text, expected):
     assert normalize_qualifier(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Paris", ["paris"]),
+        ("L’Aquila", ["l’aquila", "l'aquila"]),
+        ("Saint–Denis", ["saint–denis", "saint-denis"]),
+        ("Łąka’s", ["łaka’s", "łaka's"]),
+        ("", [""]),
+    ],
+)
+def test_query_keys_only_plain_punctuation(text, expected):
+    """Queries gain plain punctuation, but their letters are kept."""
+    assert query_keys(text) == expected

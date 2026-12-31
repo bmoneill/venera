@@ -6,10 +6,27 @@ queries are folded the same way before they are compared with those keys.
 
 import unicodedata
 
+#: Apostrophes, quotes, and dashes that names are spelled with, or that word
+#: processors and phone keyboards type, with their ASCII equivalents.
+_PUNCTUATION: dict[str, str] = {
+    "‘": "'",
+    "’": "'",
+    "ʻ": "'",
+    "ʼ": "'",
+    "ʿ": "'",
+    "ʾ": "'",
+    "`": "'",
+    "“": '"',
+    "”": '"',
+    "–": "-",
+}
+_PUNCTUATION_TABLE: dict[int, str] = str.maketrans(_PUNCTUATION)
+
 #: Letters and punctuation that Unicode normalization does not reduce to
 #: ASCII, with the spelling people type instead.
 _TRANSLITERATIONS: dict[int, str] = str.maketrans(
     {
+        **_PUNCTUATION,
         "ł": "l",
         "ø": "o",
         "đ": "d",
@@ -22,16 +39,6 @@ _TRANSLITERATIONS: dict[int, str] = str.maketrans(
         "ß": "ss",
         "æ": "ae",
         "œ": "oe",
-        "‘": "'",
-        "’": "'",
-        "ʻ": "'",
-        "ʼ": "'",
-        "ʿ": "'",
-        "ʾ": "'",
-        "`": "'",
-        "“": '"',
-        "”": '"',
-        "–": "-",
     }
 )
 
@@ -81,6 +88,25 @@ def search_keys(name: str, ascii_name: str = "") -> list[str]:
         fold_ascii(ascii_name).translate(_TRANSLITERATIONS),
     )
     return [key for key in dict.fromkeys(keys) if key]
+
+
+def query_keys(text: str) -> list[str]:
+    """Return the folded forms of a query to compare with the stored keys.
+
+    Phones and word processors turn apostrophes and hyphens into curly
+    quotes and dashes, so the plain punctuation is tried too. The text as
+    typed is kept for names such as "Ø’x", whose stored keys have either
+    both special characters or neither. Other letters are not
+    transliterated, so that "Łąka" does not also find "Laka".
+
+    Args:
+        text: A user's query for a place name.
+
+    Returns:
+        One or two distinct keys, starting with the folded ``text``.
+    """
+    folded = fold_ascii(text)
+    return list(dict.fromkeys((folded, folded.translate(_PUNCTUATION_TABLE))))
 
 
 def normalize_qualifier(text: str) -> str:

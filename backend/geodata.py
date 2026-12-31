@@ -18,13 +18,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import ColumnElement
 
 from .database import SessionLocal
 from .models import Municipality as MunicipalityRow
 from .place_aliases import country_spellings, territory_spellings
-from .spelling import MAX_SEARCH_KEYS, fold_ascii, normalize_qualifier, search_keys
+from .spelling import (
+    MAX_SEARCH_KEYS,
+    normalize_qualifier,
+    query_keys,
+    search_keys,
+)
 
 _DATA_DIR: Path = Path(__file__).resolve().parent / "data"
 DEFAULT_CSV_PATH: Path = _DATA_DIR / "municipalities.csv"
@@ -88,6 +94,22 @@ def _prefix_upper_bound(text: str) -> Optional[str]:
         # rejects them. Skip to the next real character.
         next_codepoint = 0xE000
     return text[:-1] + chr(next_codepoint)
+
+
+def _has_prefix(prefix: str) -> ColumnElement[bool]:
+    """Return the condition that a search key starts with ``prefix``.
+
+    Args:
+        prefix: A non-empty folded prefix.
+
+    Returns:
+        A range condition on ``search_name`` that the index can serve.
+    """
+    condition = MunicipalityRow.search_name >= prefix
+    upper_bound = _prefix_upper_bound(prefix)
+    if upper_bound is None:
+        return condition
+    return and_(condition, MunicipalityRow.search_name < upper_bound)
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +361,7 @@ class SqlMunicipalityGazetteer:
 
         Args:
             name: Municipality name (case/accent-insensitive, exact match).
+                Curly apostrophes and dashes also match plain ones.
             qualifier: If given, restrict matches to this country, territory,
                 or ``"territory, country"``. Common abbreviations and
                 alternative names are accepted (see
@@ -352,7 +375,7 @@ class SqlMunicipalityGazetteer:
         session = self._session_factory()
         try:
             query = session.query(MunicipalityRow).filter(
-                MunicipalityRow.search_name == fold_ascii(name.strip())
+                MunicipalityRow.search_name.in_(query_keys(name.strip()))
             )
             if not qualifier:
                 # The cap must not cut off the largest places.
@@ -410,11 +433,10 @@ class SqlMunicipalityGazetteer:
             Matching municipalities, truncated to ``limit`` entries.
             Empty if ``prefix`` is blank or nothing matches.
         """
-        text = fold_ascii(prefix.strip())
-        if not text:
+        prefixes = query_keys(prefix.strip())
+        if not prefixes[0]:
             return []
 
-        upper_bound = _prefix_upper_bound(text)
         # Several spellings of one place can share a prefix, so fetch enough
         # rows to fill the list after duplicates are dropped.
         max_rows = limit * MAX_SEARCH_KEYS
@@ -422,10 +444,8 @@ class SqlMunicipalityGazetteer:
         session = self._session_factory()
         try:
             id_query = session.query(MunicipalityRow.id).filter(
-                MunicipalityRow.search_name >= text
+                or_(*(_has_prefix(text) for text in prefixes))
             )
-            if upper_bound is not None:
-                id_query = id_query.filter(MunicipalityRow.search_name < upper_bound)
             ordered_ids = [
                 row.id
                 for row in id_query.order_by(
@@ -450,7 +470,7 @@ class SqlMunicipalityGazetteer:
                 _row_to_municipality(rows_by_id[municipality_id])
                 for municipality_id in ordered_ids
                 if municipality_id in rows_by_id
-                and rows_by_id[municipality_id].search_name.startswith(text)
+                and rows_by_id[municipality_id].search_name.startswith(tuple(prefixes))
             ]
             return list(dict.fromkeys(matches))[:limit]
         finally:
