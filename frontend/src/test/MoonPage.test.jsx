@@ -95,4 +95,30 @@ describe('MoonPage', () => {
         renderApp('/')
         expect(await screen.findByText('No ephemeris.')).toBeInTheDocument()
     })
+
+    it('tries again when the same location is shown again', async () => {
+        let failing = true
+        const requests = mockApi({
+            '/api/moon': (params) =>
+                params.get('coordinates') && failing
+                    ? new Error('No ephemeris.')
+                    : moonFor(params),
+        })
+        renderApp('/')
+        await userEvent.type(screen.getByRole('combobox'), '10, 20{Enter}')
+        expect(await screen.findByText('No ephemeris.')).toBeInTheDocument()
+
+        failing = false
+        const before = requests.length
+        await userEvent.click(screen.getByRole('button', { name: 'Show' }))
+
+        expect(
+            await screen.findByText('Observed from 10, 20')
+        ).toBeInTheDocument()
+        expect(screen.queryByText('No ephemeris.')).not.toBeInTheDocument()
+        expect(requests.length).toBe(before + 1)
+        expect(lastParams(requests, '/api/moon')).toEqual({
+            coordinates: '10, 20',
+        })
+    })
 })
