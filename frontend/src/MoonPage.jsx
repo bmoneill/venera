@@ -64,7 +64,8 @@ export default function MoonPage() {
 
     function handleSubmit(event) {
         event.preventDefault()
-        if (locationQuery(location)) setObserver(location)
+        // A copy, so that showing the same location again fetches again.
+        if (locationQuery(location)) setObserver({ ...location })
     }
 
     // Without a location in the answer, any altitude and azimuth in it are

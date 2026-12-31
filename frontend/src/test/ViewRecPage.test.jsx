@@ -86,4 +86,17 @@ describe('ViewRecPage', () => {
         ).toBeInTheDocument()
         expect(screen.getByText(/Open-Meteo/)).toBeInTheDocument()
     })
+
+    it('warns never to look at the Sun without a filter', async () => {
+        await recommend({ ...TITAN, name: 'Sun', type: 'Star' })
+        expect(screen.getByRole('alert')).toHaveTextContent(
+            'Never look at the Sun without a certified solar filter.'
+        )
+        expect(cellText('Next Viewing Time')).toContain('18:00:00 GMT')
+    })
+
+    it('has no Sun warning for other objects', async () => {
+        await recommend(TITAN)
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
 })

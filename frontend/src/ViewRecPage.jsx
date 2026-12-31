@@ -123,6 +123,15 @@ export default function ViewRecPage() {
 
                     <p className="viewrec-message">{describe(result)}</p>
 
+                    {/* The API's message says this too, but it is replaced. */}
+                    {result.visible && result.name === 'Sun' && (
+                        <p className="viewrec-warning" role="alert">
+                            <span aria-hidden="true">⚠ </span>
+                            Never look at the Sun without a certified solar
+                            filter.
+                        </p>
+                    )}
+
                     {result.visible && (
                         <div className="data-grid">
                             <div className="data-cell viewrec-time-cell">
