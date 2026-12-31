@@ -28,4 +28,11 @@ jobs:
           pip install -r requirements-dev.txt
       - name: Test with pytest
         run: |
-          python -m pytest backend/tests
+          python -m pytest backend/tests --cov --cov-report=term --cov-report=lcov
+      - name: Upload coverage to Coveralls
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        with:
+          file: coverage.lcov
+          format: lcov
+          # Deploys wait for this workflow, so a Coveralls outage must not fail it.
+          fail-on-error: false
