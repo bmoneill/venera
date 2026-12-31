@@ -34,6 +34,7 @@ from sqlalchemy.schema import CreateTable, DropTable
 
 from .countries import country_name
 from .models import Municipality as MunicipalityRow
+from .place_aliases import place_aliases
 from .spelling import search_keys
 
 #: GeoNames feature codes (all feature class "P") that are excluded by
@@ -67,6 +68,8 @@ _COL_POPULATION = 14
 _MIN_COLUMNS = 15
 
 _POPULATED_PLACE_FEATURE_CLASS = "P"
+#: The admin1 code GeoNames uses when a place's division is not specified.
+_UNSPECIFIED_ADMIN1_CODE = "00"
 
 
 @dataclass(frozen=True)
@@ -155,6 +158,8 @@ def iter_populated_places(
             if admin1_code:
                 territory = admin1_names.get(f"{country_code}.{admin1_code}")
             if not territory:
+                if admin1_code == _UNSPECIFIED_ADMIN1_CODE:
+                    admin1_code = ""
                 territory = admin1_code or country_name(country_code)
 
             try:
@@ -185,6 +190,9 @@ def _to_row_mappings(row: GeonamesRow) -> list[dict]:
     Returns:
         One mapping per spelling the place should be findable under.
     """
+    keys = search_keys(row.name, row.ascii_name)
+    for alias in place_aliases(row.name, row.territory, row.country):
+        keys += search_keys(alias)
     return [
         {
             "name": row.name,
@@ -195,7 +203,7 @@ def _to_row_mappings(row: GeonamesRow) -> list[dict]:
             "longitude": row.longitude,
             "population": row.population,
         }
-        for search_key in search_keys(row.name, row.ascii_name)
+        for search_key in dict.fromkeys(keys)
     ]
 
 

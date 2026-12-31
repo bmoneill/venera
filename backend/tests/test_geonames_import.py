@@ -377,18 +377,63 @@ class TestImportGeonames:
             assert [m.name for m in gazetteer.suggest(query)] == [name]
 
 
+    def test_admin1_code_00_means_no_territory(self, tmp_path):
+        path = tmp_path / "unspecified.txt"
+        path.write_text(
+            _geonames_line("Gibraltar", country="GI", admin1="00"), encoding="utf-8"
+        )
+        (row,) = geonames_import.iter_populated_places(path, {})
+        assert row.territory == "Gibraltar"
+
+    def test_admin1_code_00_keeps_a_listed_name(self, tmp_path):
+        path = tmp_path / "listed.txt"
+        path.write_text(
+            _geonames_line("Town", country="GI", admin1="00"), encoding="utf-8"
+        )
+        (row,) = geonames_import.iter_populated_places(path, {"GI.00": "The Rock"})
+        assert row.territory == "The Rock"
+
+    def test_new_york_finds_new_york_city(
+        self, file_engine, tmp_path, admin1_codes_path
+    ):
+        path = tmp_path / "new_york.txt"
+        path.write_text(
+            _geonames_line("New York City", population=8_804_190)
+            + _geonames_line("New York", country="GB", admin1="", population=100),
+            encoding="utf-8",
+        )
+        geonames_import.import_geonames(file_engine, path, admin1_codes_path)
+        gazetteer = geodata.SqlMunicipalityGazetteer(sessionmaker(bind=file_engine))
+        label = "New York City, New York, United States"
+        for query in [
+            "New York",
+            "new york",
+            "New York, NY",
+            "New York, United States",
+            "New York, New York, United States",
+            "New York City",
+        ]:
+            assert geodata.resolve_coordinates(query, gazetteer).label == label
+        assert [m.label for m in gazetteer.suggest("New York")] == [
+            label,
+            "New York, United Kingdom, United Kingdom",
+        ]
+
+
 # ---------------------------------------------------------------------------
 # Replacing the table of a live database
 # ---------------------------------------------------------------------------
 
 
-def _geonames_line(name, ascii_name=None, code="PPL"):
+def _geonames_line(
+    name, ascii_name=None, code="PPL", *, country="US", admin1="NY", population=1
+):
     """Return one allCountries.txt line for a populated place."""
     columns = [""] * 19
     columns[1:3] = [name, ascii_name or name]
-    columns[4:9] = ["1.0", "2.0", "P", code, "US"]
-    columns[10] = "NY"
-    columns[14] = "1"
+    columns[4:9] = ["1.0", "2.0", "P", code, country]
+    columns[10] = admin1
+    columns[14] = str(population)
     return "\t".join(columns) + "\n"
 
 

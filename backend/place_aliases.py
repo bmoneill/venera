@@ -1,14 +1,22 @@
-"""Common alternative spellings of countries, states, and provinces.
+"""Common alternative spellings of places, countries, states, and provinces.
 
-The gazetteer stores one full name for each country and territory. People
-also type codes, abbreviations, and older names (e.g. "UK", "USA", "TX", or
-"Burma"), which this module maps to the stored names.
+The gazetteer stores one full name for each place, country, and territory.
+People also type codes, abbreviations, and other names (e.g. "UK", "USA",
+"TX", "Burma", or "New York" for "New York City"), which this module maps to
+the stored names.
 """
 
 from functools import lru_cache
 
 from .countries import COUNTRY_NAMES
 from .spelling import normalize_qualifier
+
+#: Other names for places that GeoNames stores under a name few people type, by
+#: ``(name, territory, country)`` as stored in the gazetteer. They are added as
+#: search keys when GeoNames is imported.
+PLACE_ALIASES: dict[tuple[str, str, str], tuple[str, ...]] = {
+    ("New York City", "New York", "United States"): ("New York",),
+}
 
 #: Other names for countries, by ISO 3166-1 alpha-2 code. The names in
 #: :data:`backend.countries.COUNTRY_NAMES` and the codes themselves are
@@ -143,6 +151,20 @@ _REGION_SPELLINGS: dict[str, dict[str, frozenset[str]]] = {
     }
     for country_code, regions in REGION_NAMES.items()
 }
+
+
+def place_aliases(name: str, territory: str, country: str) -> tuple[str, ...]:
+    """Return the other names a place should be findable under.
+
+    Args:
+        name: The place's name, as stored in the gazetteer.
+        territory: The territory it belongs to.
+        country: The country it belongs to.
+
+    Returns:
+        The other names, which is none for most places.
+    """
+    return PLACE_ALIASES.get((name, territory, country), ())
 
 
 @lru_cache(maxsize=1024)
