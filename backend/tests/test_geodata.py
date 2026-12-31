@@ -647,6 +647,14 @@ class TestTypographicPunctuation:
         assert [m.name for m in gazetteer.suggest(typed)] == [name]
         assert [m.name for m in gazetteer.suggest(typed[:-2])] == [name]
 
+    def test_suggests_a_prefix_without_an_upper_bound(self, make_gazetteer):
+        """No string sorts after the last code point, so only ``>=`` applies."""
+        name = "Top\U0010ffff"
+        gazetteer = make_gazetteer(
+            f"name,territory,country,latitude,longitude\n{name},T,C,1.0,2.0\n"
+        )
+        assert [m.name for m in gazetteer.suggest(name)] == [name]
+
     def test_resolves_a_qualified_name(self, make_gazetteer):
         gazetteer = make_gazetteer(PUNCTUATION_CSV)
         resolved = geodata.resolve_coordinates("L’Aquila, Italy", gazetteer)
