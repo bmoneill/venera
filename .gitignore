@@ -5,6 +5,8 @@ node_modules
 *.pyo
 .venv/
 .pytest_cache
+.coverage
+coverage.lcov
 venv/
 env/
 dist/

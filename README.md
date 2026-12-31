@@ -12,6 +12,9 @@
     <a href="https://github.com/bmoneill/venera/actions/workflows/eslint.yml">
     <img alt="ESLint status" src="https://github.com/bmoneill/venera/actions/workflows/eslint.yml/badge.svg?branch=main" />
     </a>
+    <a href="https://coveralls.io/github/bmoneill/venera?branch=main">
+    <img alt="Coverage Status" src="https://coveralls.io/repos/github/bmoneill/venera/badge.svg?branch=main" />
+    </a>
 </div>
 
 ## Table of contents
