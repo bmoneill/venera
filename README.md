@@ -21,6 +21,7 @@
 
 - [Overview](#overview)
 - [Features](#features)
+- [Comparison with Stellarium Web](#comparison-with-stellarium-web)
 - [Roadmap](#roadmap)
 - [Building / Deploying](#building--deploying)
 - [Development](#development)
@@ -52,6 +53,29 @@ for weather data.
 - Show the current weather at an observing location
 - Provide a calendar of upcoming Moon phases and the best times to view the
   planets
+
+## Comparison with Stellarium Web
+
+[Stellarium Web](https://stellarium-web.org) is a planetarium for exploring
+the sky. Venera focuses on working out when to go out and observe. This
+comparison was checked in December 2026.
+
+| Feature | Venera | Stellarium Web |
+|---|:---:|:---:|
+| Interactive sky map | ❌ | ✅ |
+| Search for planets, stars and major moons | ✅ | ✅ |
+| Search for deep-sky objects | ❌ | ✅ |
+| Search for artificial satellites, such as the ISS | ❌ | ✅ |
+| Position of an object as seen from your location | ✅ | ✅ |
+| Rise and set times | ❌ | ✅ |
+| View the sky at any date and time | ❌ | ✅ |
+| Use the device's location or search for a place | ✅ | ✅ |
+| Calendar with Moon phases | ✅ | ✅ |
+| Conjunctions and meteor showers in the calendar | ❌ | ✅ |
+| Best time to view each planet over the next 7 to 90 days | ✅ | ❌ |
+| Next clear view of an object, allowing for darkness and cloud | ✅ | ❌ |
+| Says whether you need binoculars or a telescope | ✅ | ❌ |
+| Current weather and cloud cover | ✅ | ❌ |
 
 ## Roadmap
 
