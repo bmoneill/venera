@@ -19,9 +19,19 @@ _COMPOSE: str = "compose -f docker-compose.prod.yml"
 _PULL: str = f"{_COMPOSE} pull"
 _UP: str = f"{_COMPOSE} up -d --remove-orphans"
 _PRUNE: str = "image prune -f"
+_BACKEND: str = "ghcr.io/bmoneill/venera/backend"
+_FRONTEND: str = "ghcr.io/bmoneill/venera/frontend"
+_LIST_BACKEND: str = f"image ls --format {{{{.Repository}}}}:{{{{.Tag}}}} {_BACKEND}"
+_LIST_FRONTEND: str = f"image ls --format {{{{.Repository}}}}:{{{{.Tag}}}} {_FRONTEND}"
 
 _FAKE_DOCKER: str = """#!/bin/sh
 echo "$IMAGE_TAG|$*" >> "$DOCKER_LOG"
+# "image ls --format <format> <repository>" lists that repository's images.
+if [ "$1 $2" = "image ls" ]; then
+  for image in $DOCKER_IMAGES; do
+    case "$image" in "$5":*) echo "$image" ;; esac
+  done
+fi
 [ "$*" != "$DOCKER_FAILS_ON" ]
 """
 
@@ -58,9 +68,22 @@ def _deploy_script() -> str:
 
 
 def _run_deploy(
-    tmp_path: Path, fails_on: str = "", create_app_dir: bool = True
+    tmp_path: Path,
+    fails_on: str = "",
+    create_app_dir: bool = True,
+    images: tuple[str, ...] = (),
 ) -> DeployResult:
-    """Run the deploy script, making the ``fails_on`` docker command fail."""
+    """Run the deploy script.
+
+    Args:
+        tmp_path: Directory for the stand-in command and its log.
+        fails_on: The docker command that fails, if any.
+        create_app_dir: Whether the application's directory exists.
+        images: The images on the server, as ``repository:tag``.
+
+    Returns:
+        The exit code and the docker commands that were run.
+    """
     app_dir = tmp_path / "venera"
     if create_app_dir:
         app_dir.mkdir()
@@ -86,6 +109,7 @@ def _run_deploy(
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "DOCKER_LOG": str(log),
             "DOCKER_FAILS_ON": fails_on,
+            "DOCKER_IMAGES": " ".join(images),
         },
         capture_output=True,
         check=False,
@@ -102,8 +126,48 @@ def test_deploy_runs_every_step_with_the_commit_tag(tmp_path: Path) -> None:
 
     assert result.exit_code == 0
     assert result.docker_calls == [
-        f"abc123|{command}" for command in (_PULL, _UP, _PRUNE)
+        f"abc123|{command}"
+        for command in (_PULL, _UP, _PRUNE, _LIST_BACKEND, _LIST_FRONTEND)
     ]
+
+
+_SERVER_IMAGES: tuple[str, ...] = (
+    f"{_BACKEND}:old111",
+    f"{_BACKEND}:abc123",
+    f"{_BACKEND}:latest",
+    f"{_FRONTEND}:abc123",
+    f"{_FRONTEND}:old111",
+    "ghcr.io/someone/other:old111",
+)
+
+
+def test_deploy_removes_the_images_of_other_commits(tmp_path: Path) -> None:
+    """The deployed images and those of other projects are kept."""
+    result = _run_deploy(tmp_path, images=_SERVER_IMAGES)
+
+    assert result.exit_code == 0
+    assert result.docker_calls[3:] == [
+        f"abc123|{command}"
+        for command in (
+            _LIST_BACKEND,
+            f"image rm {_BACKEND}:old111",
+            f"image rm {_BACKEND}:latest",
+            _LIST_FRONTEND,
+            f"image rm {_FRONTEND}:old111",
+        )
+    ]
+
+
+def test_deploy_succeeds_when_an_old_image_cannot_be_removed(tmp_path: Path) -> None:
+    """An image still in use does not fail the deploy or stop the cleanup."""
+    result = _run_deploy(
+        tmp_path,
+        fails_on=f"image rm {_BACKEND}:old111",
+        images=_SERVER_IMAGES,
+    )
+
+    assert result.exit_code == 0
+    assert f"abc123|image rm {_FRONTEND}:old111" in result.docker_calls
 
 
 @pytest.mark.parametrize(

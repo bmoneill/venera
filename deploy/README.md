@@ -25,6 +25,10 @@ have passed for the same commit. If one of them fails, nothing is built or
 deployed. After re-running a failed check, re-run the failed jobs of the
 deploy as well.
 
+After restarting the stack, the workflow removes the backend and frontend
+images of other commits from the VPS, so that they do not fill the disk. To go
+back to an earlier commit, pull it again with `IMAGE_TAG=<commit SHA>`.
+
 ## Running manually
 
 For reference (e.g. to debug or redeploy the production stack directly

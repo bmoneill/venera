@@ -118,3 +118,13 @@ jobs:
             docker compose -f docker-compose.prod.yml pull
             docker compose -f docker-compose.prod.yml up -d --remove-orphans
             docker image prune -f
+            # Pruning keeps tagged images, so remove Venera's other tags here.
+            # They can be pulled again from GHCR.
+            for repository in ghcr.io/bmoneill/venera/backend ghcr.io/bmoneill/venera/frontend; do
+              docker image ls --format '{{.Repository}}:{{.Tag}}' "$repository" |
+                while read -r image; do
+                  [ "$image" = "$repository:$IMAGE_TAG" ] && continue
+                  # One that a container still uses is left for a later deploy.
+                  docker image rm "$image" || true
+                done
+            done
