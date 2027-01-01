@@ -18,7 +18,8 @@ as possible:
 import threading
 import time
 from collections import OrderedDict
-from typing import Callable, Generic, Hashable, Optional, TypeVar
+from collections.abc import Hashable
+from typing import Callable, Generic, Optional, TypeVar
 
 T = TypeVar("T")
 
