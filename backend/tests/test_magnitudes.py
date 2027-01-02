@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from backend import magnitudes
+from backend.catalog import NAMED_STARS
 from backend.moons import MOONS
-from backend.search import NAMED_STARS
 
 
 class TestSunMagnitude:

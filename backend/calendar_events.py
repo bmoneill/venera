@@ -26,9 +26,9 @@ from skyfield import almanac
 
 from . import astronomy, openmeteo, visibility
 from .calendar_cache import ExpiringCache
+from .catalog import SOLAR_SYSTEM_BODIES
 from .geodata import ResolvedLocation
 from .openmeteo import HourlyForecast
-from .search import SOLAR_SYSTEM_BODIES
 from .visibility import ViewingMoment
 from .visibility_rules import Equipment, describe_sky
 

@@ -6,8 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from backend import magnitudes, openmeteo, search
+from backend.catalog import NAMED_STARS, SOLAR_SYSTEM_BODIES
 from backend.geodata import ResolvedLocation
-from backend.search import NAMED_STARS, SOLAR_SYSTEM_BODIES
 
 PARIS = {"name": "Sirius", "coordinates": "Paris, France"}
 

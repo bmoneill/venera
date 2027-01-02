@@ -1,6 +1,6 @@
 """Approximate positions of Jupiter's and Saturn's major moons.
 
-Unlike the planets handled in :mod:`backend.search`, the well-known
+Unlike the planets listed in :mod:`backend.catalog`, the well-known
 moons of Jupiter and Saturn cannot be resolved from the bundled
 ``de421.bsp`` ephemeris, and the official high-precision satellite
 kernels (e.g. ``jup365.bsp`` at ~1.1 GB, ``sat441.bsp`` at ~630 MB) are
