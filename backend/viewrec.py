@@ -10,9 +10,9 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
 from . import moons, openmeteo, visibility
+from .catalog import NAMED_STARS, SOLAR_SYSTEM_BODIES
 from .geodata import ResolvedLocation
 from .location import resolve_location
-from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
 from .visibility import ViewingMoment, ViewingMoments
 from .visibility_rules import (
     MAX_SUN_ALTITUDE_FAINT_DEGREES,

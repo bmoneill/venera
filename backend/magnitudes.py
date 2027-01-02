@@ -61,7 +61,7 @@ MEAN_PLANET_MAGNITUDES: dict[str, float] = {
 }
 
 #: Approximate literature V-band apparent magnitudes for the curated
-#: named-star catalog in :mod:`backend.search`, keyed the same way
+#: named-star catalog in :mod:`backend.catalog`, keyed the same way
 #: (lowercase catalog name). Static, since a star's intrinsic
 #: brightness doesn't meaningfully change on human timescales (a few
 #: of these, e.g. Betelgeuse and Antares, are mildly variable; the

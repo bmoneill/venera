@@ -22,10 +22,10 @@ import numpy as np
 from skyfield.api import Star, wgs84
 
 from . import astronomy, moons, openmeteo
+from .catalog import NAMED_STARS, SOLAR_SYSTEM_BODIES
 from .geodata import ResolvedLocation
 from .magnitudes import SUN_MAGNITUDE_AT_1AU, apparent_magnitude
 from .openmeteo import HourlyForecast
-from .search import NAMED_STARS, SOLAR_SYSTEM_BODIES
 from .visibility_rules import (
     MAX_SUN_ALTITUDE_FAINT_DEGREES,
     MIN_ALTITUDE_DEGREES,
