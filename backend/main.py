@@ -38,7 +38,7 @@ def _parse_allowed_origins(value: str) -> list[str]:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Retry loading a missing ephemeris for as long as the server runs.
+    """Prepare the database and retry loading a missing ephemeris while running.
 
     Args:
         _app: The application being started.
@@ -46,6 +46,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Yields:
         Control to the running application.
     """
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as session:
+        geodata.seed_municipalities_from_csv(session)
+
     stop = threading.Event()
     astronomy.keep_trying_to_load(stop)
     try:
@@ -55,14 +59,6 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 keep_locations_out_of_logs()
-
-Base.metadata.create_all(bind=engine)
-
-_seed_session = SessionLocal()
-try:
-    geodata.seed_municipalities_from_csv(_seed_session)
-finally:
-    _seed_session.close()
 
 app = FastAPI(title="Venera API", lifespan=_lifespan)
 allowed_origins = _parse_allowed_origins(

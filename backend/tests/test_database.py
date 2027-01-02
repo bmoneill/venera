@@ -43,6 +43,25 @@ def test_database_errors_do_not_quote_parameters() -> None:
     assert "Lodz" not in str(excinfo.value)
 
 
+def test_importing_main_does_not_create_the_database(tmp_path: Path) -> None:
+    """Import the application in a fresh process, without starting its lifespan."""
+    configured = tmp_path / "not-started.db"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from backend.tests import network_guard\n"
+            "network_guard.install()\n"
+            "import backend.main",
+        ],
+        cwd=Path(backend.__file__).resolve().parent.parent,
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{configured}"},
+        check=True,
+        timeout=60,
+    )
+    assert not configured.exists()
+
+
 def test_tests_ignore_the_database_of_the_shell(tmp_path: Path) -> None:
     """Running the tests must never write to a configured database."""
     root = Path(backend.__file__).resolve().parent.parent
