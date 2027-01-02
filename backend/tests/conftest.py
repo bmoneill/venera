@@ -90,6 +90,8 @@ def client():
 
     main.app.dependency_overrides[get_db] = override_get_db
 
-    yield TestClient(main.app)
-
-    main.app.dependency_overrides.clear()
+    try:
+        with TestClient(main.app) as test_client:
+            yield test_client
+    finally:
+        main.app.dependency_overrides.clear()
